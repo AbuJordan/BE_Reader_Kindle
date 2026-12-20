@@ -4,6 +4,90 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>Bilingual Edition Reader</title>
+    <script>
+      /* Pre-boot ES3/Safari 5.0 (AppleWebKit/534.26+) shims & on-screen error reporter */
+      (function () {
+        function sendErr(msg) {
+          try {
+            var root = document.getElementById('root');
+            if (root) {
+              var box = document.createElement('pre');
+              box.style.cssText = 'margin:12px;padding:12px;border:2px solid #000;background:#fff;color:#000;font-family:monospace;font-size:13px;white-space:pre-wrap;word-break:break-word;';
+              box.appendChild(document.createTextNode('[JS ERROR] ' + msg));
+              root.appendChild(box);
+            }
+          } catch (_) {}
+          try {
+            var x = new XMLHttpRequest();
+            x.open('POST', '/api/client-error', true);
+            x.setRequestHeader('Content-Type', 'text/plain; charset=utf-8');
+            x.send(String(msg));
+          } catch (_) {}
+        }
+
+        window.onerror = function (message, source, lineno, colno, err) {
+          var detail = String(message) + ' @ ' + String(source || '') + ':' + String(lineno || 0) + ':' + String(colno || 0);
+          if (err && err.stack) detail += '\n' + String(err.stack);
+          sendErr(detail);
+          return false;
+        };
+
+        if (!window.console) window.console = {};
+        if (!console.log) console.log = function () {};
+        if (!console.warn) console.warn = function () {};
+        if (!console.error) console.error = function () {};
+
+        if (!Function.prototype.bind) {
+          Function.prototype.bind = function (oThis) {
+            if (typeof this !== 'function') throw new TypeError('Function.prototype.bind target is not callable');
+            var aArgs = Array.prototype.slice.call(arguments, 1);
+            var fToBind = this;
+            var fNOP = function () {};
+            var fBound = function () {
+              return fToBind.apply(
+                this instanceof fNOP ? this : oThis,
+                aArgs.concat(Array.prototype.slice.call(arguments))
+              );
+            };
+            if (this.prototype) fNOP.prototype = this.prototype;
+            fBound.prototype = new fNOP();
+            return fBound;
+          };
+        }
+
+        if (!Object.assign) {
+          Object.assign = function (target) {
+            if (target === null || target === undefined) throw new TypeError('Cannot convert undefined or null to object');
+            var to = Object(target);
+            for (var i = 1; i < arguments.length; i++) {
+              var nextSource = arguments[i];
+              if (nextSource !== null && nextSource !== undefined) {
+                for (var nextKey in nextSource) {
+                  if (Object.prototype.hasOwnProperty.call(nextSource, nextKey)) {
+                    to[nextKey] = nextSource[nextKey];
+                  }
+                }
+              }
+            }
+            return to;
+          };
+        }
+
+        if (!window.requestAnimationFrame) {
+          window.requestAnimationFrame = window.webkitRequestAnimationFrame || function (cb) {
+            return setTimeout(function () { cb(new Date().getTime()); }, 16);
+          };
+        }
+        if (!window.cancelAnimationFrame) {
+          window.cancelAnimationFrame = window.webkitCancelAnimationFrame || function (id) {
+            clearTimeout(id);
+          };
+        }
+        if (!window.performance) {
+          window.performance = { now: function () { return new Date().getTime(); } };
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root">

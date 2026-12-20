@@ -81,6 +81,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", srv.handleHealth)
+	mux.HandleFunc("/api/client-error", srv.handleClientError)
 	mux.HandleFunc("/api/probe/system", srv.handleProbeSystem)
 	mux.HandleFunc("/api/probe/report", srv.handleProbeReport)
 	mux.HandleFunc("/api/probe/tone.wav", srv.handleProbeToneWAV)
@@ -111,6 +112,12 @@ func withCORS(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) handleClientError(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 16*1024))
+	log.Printf("[CLIENT_ERR] %s", strings.TrimSpace(string(body)))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

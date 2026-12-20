@@ -17,8 +17,9 @@ export default defineConfig({
   plugins: [
     preact(),
     legacy({
-      // Broad Kindle Mesquite WebKit compatibility: emit ES5 non-module bundles + polyfills
-      targets: ['safari >= 9', 'ios_saf >= 9', 'chrome >= 49'],
+      // Kindle Mesquite uses AppleWebKit/534.26+ (Safari 5.0) even on 2024 KT6 fw 5.20.3!
+      // Target IE9 / Safari 5 so core-js polyfills Object.assign, Promise, Symbol, Map, etc.
+      targets: ['ie >= 9', 'safari >= 5'],
       renderModernChunks: true,
       renderLegacyChunks: true,
       additionalLegacyPolyfills: ['regenerator-runtime/runtime'],
