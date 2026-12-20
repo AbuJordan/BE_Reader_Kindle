@@ -55,7 +55,18 @@ Because the companion server (`be-server-arm`) is compiled as a **100% static pu
 
 ## Installation
 
-### Option A: Download Prebuilt Package
+### Step 1 (Recommended): Install Using an AI Coding Agent (Antigravity or Claude Code)
+
+Because Kindle models, firmware versions, USB/MTP file transfers, and jailbreak setups vary widely, **the easiest and fastest way to install (and customize or troubleshoot) this app is to let an AI coding agent handle it for you from the very start:**
+
+1. Open this repository in **[Google Antigravity](https://antigravity.google/)** or **[Claude Code](https://docs.anthropic.com/en/docs/claude-code)** (clone `https://github.com/AbuJordan/BE_Reader_Kindle`).
+2. Plug your jailbroken Kindle into your computer via USB.
+3. Ask the agent:
+   > *"Build Bilingual Edition Reader and install it onto my plugged-in Kindle. Help me verify the files on the Kindle and troubleshoot anything model- or firmware-specific if needed."*
+4. The agent can automatically install dependencies, build `release/be-reader-kindle-kual.zip` (`npm run package:kual`), copy files cleanly onto your Kindle (using `scripts/deploy-kindle-mtp.ps1` on Windows MTP Kindles so existing data isn't overwritten), copy your `.be`/`.epub` books into `documents/BilingualEditions/`, and read diagnostic logs if your specific Kindle model needs any tweaks.
+
+### Alternative: Manual Installation (Without an AI Agent)
+
 1. Download `be-reader-kindle-kual.zip` from the latest **GitHub Actions** workflow artifact (`Build Kindle KUAL Package`) on this repository (or build it locally with `npm run package:kual`).
 2. Plug your jailbroken Kindle into your computer via USB.
 3. Extract `be-reader-kindle-kual.zip` into the **root of the Kindle's Internal Storage** (`/mnt/us/`) so that these paths exist:
@@ -64,12 +75,13 @@ Because the companion server (`be-server-arm`) is compiled as a **100% static pu
 4. Create the folder `documents/BilingualEditions/` (if not already present) and copy your `.be` or DRM-free `.epub` books into it.
 5. Safely eject USB.
 
-### Option B: Updating on Windows MTP Kindles (KT6 / PW5 / PW6 / Scribe)
-Windows Explorer over MTP sometimes silently skips overwriting existing files inside `extensions/be-reader/`. If you are updating an existing install from a Windows PC after running `npm run package:kual`, use the included deploy script (which cleanly replaces code folders while preserving your `extensions/be-reader/data/` — account session, offline dictionaries, settings, and reading progress):
+*Windows MTP note:* Windows Explorer over MTP sometimes silently skips overwriting existing files inside `extensions/be-reader/`. When updating an existing install from Windows, run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/deploy-kindle-mtp.ps1
 ```
+
+*(This cleanly replaces code folders while preserving `extensions/be-reader/data/` — your account session, offline dictionaries, settings, and reading progress.)*
 
 ### Launching the App
 - **With Scriptlets enabled (fw 5.16.x–5.20.x):** Tap **BE Reader** directly in your Kindle Library.
@@ -93,21 +105,18 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy-kindle-mtp.ps1
 
 ---
 
-## Debugging & Troubleshooting (Using Antigravity or Claude Code)
+## Diagnostic Logs & Notes for AI Agents (Antigravity / Claude Code)
 
-Because Kindle models and firmware versions vary widely (different Mesquite WebKit builds, GStreamer pipelines, screen DPIs, and jailbreak setups), **you are strongly encouraged to use an AI coding agent such as [Google Antigravity](https://antigravity.google/) or [Claude Code](https://docs.anthropic.com/en/docs/claude-code) to debug any issues you hit on your specific Kindle!**
+If anything behaves unexpectedly on your Kindle model or firmware, plug your Kindle back into USB and let Antigravity or Claude Code inspect these automatically generated diagnostic files in the root of Kindle USB storage (`/mnt/us/`):
 
-This repo is structured to make AI-assisted debugging fast and empirical:
+- **`be_server.log`** — full HTTP request log, Go server errors, GStreamer audio output, and client-side JavaScript `window.onerror` reports.
+- **`be_probe_report.txt`** — run **BE Reader Probe** (from Library or **KUAL → Run Capability Probe**), tap the test buttons, and tap **Save Report to USB**. Captures exact WebKit user-agent, viewport/DPI, JS feature support, SQLite/GStreamer binaries, and audio probe results.
+- **`be_audio_chrome_diag.txt`** — dumps installed GStreamer 1.0 plugins and active Mesquite `config.xml`.
 
-1. **Pull the diagnostic logs from your Kindle over USB:**
-   - `be_server.log` (root of Kindle USB storage) — full HTTP request log, Go server errors, audio pipeline output, and client-side JavaScript `window.onerror` reports.
-   - `be_probe_report.txt` — run **BE Reader Probe** (from Library or **KUAL → Run Capability Probe**), tap the test buttons, and tap **Save Report to USB**. This captures your Kindle's exact WebKit user-agent, viewport/DPI, JS feature support, SQLite/GStreamer binaries, and audio probe results.
-   - `be_audio_chrome_diag.txt` — dumps installed GStreamer 1.0 plugins and active Mesquite `config.xml`.
-2. **Hand those logs to Antigravity or Claude Code along with this repo** and describe what happened on your Kindle.
-3. **Key Kindle constraints to keep in mind when patching:**
-   - `/mnt/us` is mounted `noexec` — [`kindle/kual/bin/start.sh`](kindle/kual/bin/start.sh) copies `be-server-arm` to `/tmp/be-reader/` before executing it.
-   - All `.sh` scripts must use **Unix LF** line endings (`.gitattributes` and `scripts/package-kual.mjs` enforce this automatically).
-   - Kindle's Mesquite browser is **AppleWebKit/534.26+ (Safari 5.0)** — keep frontend code ES5-compatible via Vite Legacy (`ie >= 9, safari >= 5`), avoid CSS `flex`/`gap`/custom properties (`var(--...)`), and use `XMLHttpRequest` instead of `fetch`.
+**Key Kindle constraints when patching:**
+- `/mnt/us` is mounted `noexec` — [`kindle/kual/bin/start.sh`](kindle/kual/bin/start.sh) copies `be-server-arm` to `/tmp/be-reader/` before executing it.
+- All `.sh` scripts must use **Unix LF** line endings (`.gitattributes` and `scripts/package-kual.mjs` enforce this automatically).
+- Kindle's Mesquite browser is **AppleWebKit/534.26+ (Safari 5.0)** — keep frontend code ES5-compatible via Vite Legacy (`ie >= 9, safari >= 5`), avoid CSS `flex`/`gap`/custom properties (`var(--...)`), and use `XMLHttpRequest` instead of `fetch`.
 
 ---
 
