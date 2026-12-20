@@ -96,6 +96,18 @@ async function main() {
   archive.append(toLF(path.join(ROOT, 'kindle/mesquite/config.xml')), { name: `${BASE}/mesquite/config.xml` });
   archive.append(toLF(path.join(ROOT, 'kindle/mesquite/index.html')), { name: `${BASE}/mesquite/index.html` });
 
+  // Scriptlets for direct launch from Kindle Library (fw 5.16.x–5.20.x without KUAL)
+  const scriptletsDir = path.join(ROOT, 'kindle/scriptlets');
+  if (fs.existsSync(scriptletsDir)) {
+    for (const fname of fs.readdirSync(scriptletsDir)) {
+      if (!fname.endsWith('.sh')) continue;
+      archive.append(toLF(path.join(scriptletsDir, fname)), {
+        name: `documents/${fname}`,
+        mode: 0o755,
+      });
+    }
+  }
+
   // Built Vite Legacy ES5 WebKit UI assets
   archive.directory(path.join(ROOT, 'dist'), `${BASE}/web`);
 

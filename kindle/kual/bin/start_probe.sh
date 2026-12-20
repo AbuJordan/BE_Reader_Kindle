@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run Phase 0 Shell Diagnostics + Launch Mesquite into Capability Probe (?probe=1)
+# Run Phase 0 Shell Diagnostics + Launch WebView/Mesquite into Capability Probe (?probe=1)
 
 SHELL_REPORT="/mnt/us/be_shell_probe.txt"
 EXT_DIR="/mnt/us/extensions/be-reader"
@@ -21,13 +21,11 @@ EXT_DIR="/mnt/us/extensions/be-reader"
   done
   echo "LIPC audio/bt services:"
   if command -v lipc-probe >/dev/null 2>&1; then
-    lipc-probe -a 2>/dev/null | grep -iE 'bt|audio|tts|sound|voice|appmgr|pillow' | head -n 40
+    lipc-probe -a 2>/dev/null | grep -iE 'bt|audio|tts|sound|voice|appmgr|pillow|webview' | head -n 40
   fi
-  echo "Mesquite binary:"
-  ls -l /usr/bin/mesquite 2>/dev/null
-  echo "Existing appreg.db sample mesquite command:"
+  echo "Webview & Mesquite entries in appreg.db:"
   if command -v sqlite3 >/dev/null 2>&1 && [ -f "/var/local/appreg.db" ]; then
-    sqlite3 /var/local/appreg.db "SELECT handlerId, name, value FROM properties WHERE value LIKE '%mesquite%' LIMIT 6;" 2>/dev/null
+    sqlite3 /var/local/appreg.db "SELECT handlerId, name, value FROM properties WHERE handlerId LIKE '%webview%' OR value LIKE '%mesquite%' LIMIT 16;" 2>/dev/null
   fi
 } > "$SHELL_REPORT" 2>&1
 
