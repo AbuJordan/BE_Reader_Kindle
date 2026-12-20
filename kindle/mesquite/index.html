@@ -108,11 +108,11 @@
 
       function scheduleRetry(reason) {
         appendLog('Attempt ' + attempts + ': ' + reason);
-        if (attempts < maxAttempts) {
+        if (attempts < 4) {
           setTimeout(checkServer, 400);
         } else {
-          statusEl.innerHTML = 'Could not reach companion server on ' + SERVER_URL + '.';
-          appendLog('Try launching from KUAL -> Bilingual Edition Reader, or check /mnt/us/be_server.log');
+          statusEl.innerHTML = 'XHR blocked or timed out — navigating directly to ' + SERVER_URL + '/...';
+          window.location.replace(SERVER_URL + '/');
         }
       }
 

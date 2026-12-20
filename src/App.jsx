@@ -4,6 +4,7 @@ import {
   configureKindleChrome,
   exitKindleApp,
   isKindleMesquite,
+  fetchHealth,
   fetchBooks,
   fetchBookManifest,
   fetchChapterHtml,
@@ -72,6 +73,16 @@ export default function App() {
         setLoading(false);
       });
   }
+
+  useEffect(function () {
+    fetchHealth()
+      .then(function (h) {
+        if (h && h.initialMode === 'probe') {
+          setMode('probe');
+        }
+      })
+      .catch(function () {});
+  }, []);
 
   useEffect(function () {
     configureKindleChrome(mode === 'probe' ? 'Capability Probe' : 'Library');

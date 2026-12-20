@@ -8,6 +8,10 @@
   <access origin="*" />
   <access origin="http://127.0.0.1:8787" />
 
+  <kindle:permissions>
+    <kindle:permission name="local-file-access" />
+  </kindle:permissions>
+
   <kindle:gestures>
     <kindle:param name="swipe" value="yes" />
     <kindle:param name="tap" value="yes" />

@@ -62,16 +62,20 @@ cp "$EXT_DIR/mesquite/index.html" "$MESQUITE_DST/index.html"
 chmod 755 "$MESQUITE_DST"
 chmod 644 "$MESQUITE_DST/config.xml" "$MESQUITE_DST/index.html"
 
-# Idempotently register Mesquite WAF in /var/local/appreg.db
+# Idempotently register Mesquite WAF in /var/local/appreg.db only when missing (avoids lock contention)
 if command -v sqlite3 >/dev/null 2>&1 && [ -f "/var/local/appreg.db" ]; then
-  sqlite3 "/var/local/appreg.db" <<EOF >> "$LOG_FILE" 2>&1
+  EXISTING_CMD=$(sqlite3 -cmd ".timeout 3000" "/var/local/appreg.db" "SELECT value FROM properties WHERE handlerId='$APP_ID' AND name='command' LIMIT 1;" 2>/dev/null)
+  EXPECTED_CMD="/usr/bin/mesquite -l $APP_ID -c file://$MESQUITE_DST/"
+  if [ "$EXISTING_CMD" != "$EXPECTED_CMD" ]; then
+    sqlite3 -cmd ".timeout 3000" "/var/local/appreg.db" <<EOF >> "$LOG_FILE" 2>&1
 INSERT OR IGNORE INTO interfaces(interface) VALUES('application');
 INSERT OR IGNORE INTO handlerIds(handlerId) VALUES('$APP_ID');
 INSERT OR REPLACE INTO properties(handlerId,name,value) VALUES('$APP_ID','lipcId','$APP_ID');
-INSERT OR REPLACE INTO properties(handlerId,name,value) VALUES('$APP_ID','command','/usr/bin/mesquite -l $APP_ID -c file://$MESQUITE_DST/');
+INSERT OR REPLACE INTO properties(handlerId,name,value) VALUES('$APP_ID','command','$EXPECTED_CMD');
 INSERT OR REPLACE INTO properties(handlerId,name,value) VALUES('$APP_ID','supportedOrientation','U');
 INSERT OR REPLACE INTO properties(handlerId,name,value) VALUES('$APP_ID','unloadPolicy','unloadOnPause');
 EOF
+  fi
 fi
 
 if command -v lipc-set-prop >/dev/null 2>&1; then
