@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -12,9 +13,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	mp3 "github.com/hajimehoshi/go-mp3"
 )
 
 func generateTestToneWAV(freqHz float64, durationSec float64) []byte {
@@ -76,7 +81,6 @@ func inspectGstCapabilities() GstCapabilities {
 	}
 	caps.Inspected = true
 	for _, line := range strings.Split(string(out), "\n") {
-		// Format: "pluginname:  elementname: Description"
 		parts := strings.Split(line, ":")
 		if len(parts) >= 2 {
 			elem := strings.TrimSpace(parts[1])
@@ -85,91 +89,51 @@ func inspectGstCapabilities() GstCapabilities {
 			}
 		}
 	}
-	// Prefer Kindle's native mixersink (routes to audiomgrd -> Bluetooth A2DP)
+	// Prefer Kindle's native mixersink (routes through audiomgrd -> Bluetooth A2DP)
 	for _, sink := range []string{"mixersink", "alsasink", "pulsesink", "autoaudiosink"} {
 		if caps.Elements[sink] {
 			caps.Sink = sink
 			break
 		}
 	}
-	log.Printf("[AUDIO] GStreamer 1.0 inspected: %d elements, chosen sink=%q (playbin=%v, decodebin=%v, qtdemux=%v, aacparse=%v, mpegaudioparse=%v)",
-		len(caps.Elements), caps.Sink, caps.Elements["playbin"], caps.Elements["decodebin"],
-		caps.Elements["qtdemux"], caps.Elements["aacparse"], caps.Elements["mpegaudioparse"])
+	log.Printf("[AUDIO] GStreamer 1.0 inspected: %d elements, sink=%q, fdsrc=%v, rawaudioparse=%v",
+		len(caps.Elements), caps.Sink, caps.Elements["fdsrc"], caps.Elements["rawaudioparse"])
 	return caps
 }
 
-func buildGstPipelineArgs(localPath string, caps GstCapabilities) []string {
-	ext := strings.ToLower(filepath.Ext(localPath))
+func buildRawPcmGstArgs(sampleRate, channels int, caps GstCapabilities) []string {
 	sink := caps.Sink
 	if sink == "" {
-		sink = "autoaudiosink"
+		sink = "mixersink"
 	}
-
-	// Build tail converter -> sink
-	var tail []string
+	if caps.Elements["rawaudioparse"] {
+		args := []string{
+			"fdsrc", "!",
+			"rawaudioparse",
+			"use-sink-caps=false",
+			"format=pcm",
+			"pcm-format=s16le",
+			"sample-rate=" + strconv.Itoa(sampleRate),
+			"num-channels=" + strconv.Itoa(channels),
+		}
+		if caps.Elements["audioconvert"] {
+			args = append(args, "!", "audioconvert")
+		}
+		if caps.Elements["audioresample"] {
+			args = append(args, "!", "audioresample")
+		}
+		return append(args, "!", sink)
+	}
+	// Fallback using capsfilter
+	capsStr := fmt.Sprintf("audio/x-raw,format=S16LE,rate=%d,channels=%d,layout=interleaved", sampleRate, channels)
+	args := []string{"fdsrc", "!", capsStr}
 	if caps.Elements["audioconvert"] {
-		tail = append(tail, "!", "audioconvert")
+		args = append(args, "!", "audioconvert")
 	}
 	if caps.Elements["audioresample"] {
-		tail = append(tail, "!", "audioresample")
+		args = append(args, "!", "audioresample")
 	}
-	tail = append(tail, "!", sink)
-
-	// 1. Explicit container/decoder pipelines if decodebin/playbin missing or stripped
-	if (ext == ".m4a" || ext == ".m4b" || ext == ".mp4" || ext == ".aac") && caps.Elements["qtdemux"] {
-		aacDec := ""
-		for _, cand := range []string{"avdec_aac", "faad", "fdkaacdec", "voaacdec"} {
-			if caps.Elements[cand] {
-				aacDec = cand
-				break
-			}
-		}
-		if aacDec != "" {
-			args := []string{"filesrc", "location=" + localPath, "!", "qtdemux"}
-			if caps.Elements["aacparse"] {
-				args = append(args, "!", "aacparse")
-			}
-			args = append(args, "!", aacDec)
-			return append(args, tail...)
-		}
-	}
-
-	if ext == ".mp3" {
-		mp3Dec := ""
-		for _, cand := range []string{"mpg123audiodec", "avdec_mp3", "mad", "flump3dec"} {
-			if caps.Elements[cand] {
-				mp3Dec = cand
-				break
-			}
-		}
-		if mp3Dec != "" {
-			args := []string{"filesrc", "location=" + localPath}
-			if caps.Elements["mpegaudioparse"] {
-				args = append(args, "!", "mpegaudioparse")
-			}
-			args = append(args, "!", mp3Dec)
-			return append(args, tail...)
-		}
-	}
-
-	if ext == ".wav" && caps.Elements["wavparse"] {
-		args := []string{"filesrc", "location=" + localPath, "!", "wavparse"}
-		return append(args, tail...)
-	}
-
-	// 2. Generic decodebin -> sink
-	if caps.Elements["decodebin"] {
-		args := []string{"filesrc", "location=" + localPath, "!", "decodebin"}
-		return append(args, tail...)
-	}
-
-	// 3. playbin with explicit audio-sink (mixersink / alsasink)
-	if caps.Elements["playbin"] {
-		return []string{"playbin", "uri=file://" + localPath, "audio-sink=" + sink}
-	}
-
-	// 4. Last-resort fallback
-	return []string{"filesrc", "location=" + localPath, "!", "decodebin", "!", sink}
+	return append(args, "!", sink)
 }
 
 type NativeAudioProbeResult struct {
@@ -192,81 +156,54 @@ func runNativeAudioTest(tmpDir string, caps GstCapabilities) NativeAudioProbeRes
 		return res
 	}
 
-	_ = os.MkdirAll(tmpDir, 0755)
-	wavPath := filepath.Join(tmpDir, "be_probe_tone.wav")
-	if err := os.WriteFile(wavPath, generateTestToneWAV(440.0, 1.2), 0644); err != nil {
-		res.Error = "Failed to write test wav: " + err.Error()
+	gstBin, err := exec.LookPath("gst-launch-1.0")
+	if err != nil {
+		res.Error = "gst-launch-1.0 not found"
 		res.DurationMs = time.Since(start).Milliseconds()
 		return res
 	}
 
-	sink := caps.Sink
-	if sink == "" {
-		sink = "mixersink"
-	}
+	// Pipe raw 440Hz PCM directly into fdsrc -> rawaudioparse -> mixersink (exact path used for MP3 playback!)
+	wav := generateTestToneWAV(440.0, 1.2)
+	pcm := wav[44:]
+	args := buildRawPcmGstArgs(22050, 1, caps)
+	cmdLine := gstBin + " " + strings.Join(args, " ")
+	res.Tried = append(res.Tried, cmdLine)
 
-	type candidate struct {
-		name string
-		bin  string
-		args []string
-	}
-	candidates := []candidate{
-		{
-			name: "gst-audiotestsrc-" + sink,
-			bin:  "gst-launch-1.0",
-			args: []string{"audiotestsrc", "num-buffers=40", "!", "audioconvert", "!", "audioresample", "!", sink},
-		},
-		{
-			name: "gst-wav-" + sink,
-			bin:  "gst-launch-1.0",
-			args: buildGstPipelineArgs(wavPath, caps),
-		},
-		{
-			name: "aplay",
-			bin:  "aplay",
-			args: []string{wavPath},
-		},
-	}
-
-	var outputs []string
-	for _, c := range candidates {
-		path, err := exec.LookPath(c.bin)
-		if err != nil {
-			res.Tried = append(res.Tried, c.name+": not found")
-			continue
-		}
-		res.Tried = append(res.Tried, c.name+": "+path+" "+strings.Join(c.args, " "))
-		cmd := exec.Command(path, c.args...)
-		out, runErr := cmd.CombinedOutput()
-		trimmed := strings.TrimSpace(string(out))
-		if runErr == nil {
-			res.OK = true
-			res.BackendUsed = c.name
-			res.Command = path + " " + strings.Join(c.args, " ")
-			res.Output = trimmed
-			res.DurationMs = time.Since(start).Milliseconds()
-			return res
-		}
-		outputs = append(outputs, fmt.Sprintf("[%s failed: %v] %s", c.name, runErr, trimmed))
-	}
-
-	res.Output = strings.Join(outputs, "\n")
-	res.Error = "Native audio playback failed on all pipelines (see output)."
+	cmd := exec.Command(gstBin, args...)
+	cmd.Stdin = bytes.NewReader(pcm)
+	out, runErr := cmd.CombinedOutput()
+	trimmed := strings.TrimSpace(string(out))
+	res.Command = cmdLine
+	res.Output = trimmed
 	res.DurationMs = time.Since(start).Milliseconds()
+	if runErr == nil {
+		res.OK = true
+		res.BackendUsed = "raw-pcm-" + caps.Sink
+		return res
+	}
+	res.Error = runErr.Error()
 	return res
 }
 
+// NativeAudioController decodes MP3/WAV in pure Go and streams raw S16LE PCM into Kindle's
+// GStreamer 1.0 mixersink (which routes to audiomgrd -> Bluetooth A2DP headphones).
 type NativeAudioController struct {
-	mu       sync.Mutex
-	caps     GstCapabilities
-	cmd      *exec.Cmd
-	playing  bool
-	source   string
-	bookID   string
-	trackID  string
-	started  time.Time
-	lastErr  string
-	finished bool
+	mu           sync.Mutex
+	caps         GstCapabilities
+	cmd          *exec.Cmd
+	stopCh       chan struct{}
+	playing      bool
+	source       string
+	bookID       string
+	trackID      string
+	startSec     float64
+	sampleRate   int
+	channels     int
+	bytesWritten int64
+	started      time.Time
+	lastErr      string
+	finished     bool
 }
 
 func NewNativeAudioController() *NativeAudioController {
@@ -277,16 +214,82 @@ func NewNativeAudioController() *NativeAudioController {
 
 func (n *NativeAudioController) Stop() {
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.cmd != nil && n.cmd.Process != nil {
-		_ = n.cmd.Process.Kill()
+	if n.stopCh != nil {
+		select {
+		case <-n.stopCh:
+		default:
+			close(n.stopCh)
+		}
+		n.stopCh = nil
 	}
+	cmd := n.cmd
 	n.cmd = nil
 	n.playing = false
 	n.finished = false
+	n.mu.Unlock()
+
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
 }
 
-func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string) error {
+func openPcmStream(localPath string, startSec float64) (io.ReadCloser, int, int, error) {
+	ext := strings.ToLower(filepath.Ext(localPath))
+	f, err := os.Open(localPath)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+
+	if ext == ".mp3" {
+		dec, err := mp3.NewDecoder(f)
+		if err != nil {
+			f.Close()
+			return nil, 0, 0, fmt.Errorf("mp3 decode failed: %w", err)
+		}
+		sampleRate := dec.SampleRate()
+		channels := 2 // hajimehoshi/go-mp3 always outputs 2-channel 16-bit LE PCM
+		if startSec > 0 && sampleRate > 0 {
+			byteOff := int64(startSec*float64(sampleRate)) * 4
+			byteOff = (byteOff / 4) * 4
+			if _, seekErr := dec.Seek(byteOff, io.SeekStart); seekErr != nil {
+				log.Printf("[AUDIO] MP3 seek to %.2fs failed (starting at 0): %v", startSec, seekErr)
+			}
+		}
+		return &combinedReadCloser{Reader: dec, Closer: f}, sampleRate, channels, nil
+	}
+
+	if ext == ".wav" {
+		header := make([]byte, 44)
+		if _, err := io.ReadFull(f, header); err != nil {
+			f.Close()
+			return nil, 0, 0, fmt.Errorf("invalid wav header: %w", err)
+		}
+		channels := int(binary.LittleEndian.Uint16(header[22:24]))
+		sampleRate := int(binary.LittleEndian.Uint32(header[24:28]))
+		if channels <= 0 {
+			channels = 1
+		}
+		if sampleRate <= 0 {
+			sampleRate = 22050
+		}
+		if startSec > 0 {
+			frameBytes := int64(channels * 2)
+			byteOff := int64(startSec*float64(sampleRate)) * frameBytes
+			_, _ = f.Seek(44+byteOff, io.SeekStart)
+		}
+		return f, sampleRate, channels, nil
+	}
+
+	f.Close()
+	return nil, 0, 0, fmt.Errorf("unsupported Kindle audio codec %q (supported: .mp3, .wav)", ext)
+}
+
+type combinedReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string, startSec float64) error {
 	gstBin, err := exec.LookPath("gst-launch-1.0")
 	if err != nil {
 		return fmt.Errorf("gst-launch-1.0 not available on this OS")
@@ -294,37 +297,85 @@ func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string) erro
 
 	n.Stop()
 
+	pcmStream, sampleRate, channels, err := openPcmStream(localPath, startSec)
+	if err != nil {
+		return err
+	}
+
 	n.mu.Lock()
 	if !n.caps.Inspected {
 		n.caps = inspectGstCapabilities()
 	}
-	args := buildGstPipelineArgs(localPath, n.caps)
-	log.Printf("[AUDIO] Executing: %s %s", gstBin, strings.Join(args, " "))
+	args := buildRawPcmGstArgs(sampleRate, channels, n.caps)
+	log.Printf("[AUDIO] Pure-Go PCM (%dHz %dch start=%.1fs) -> %s %s",
+		sampleRate, channels, startSec, gstBin, strings.Join(args, " "))
 
 	var outBuf bytes.Buffer
 	cmd := exec.Command(gstBin, args...)
+	stdinPipe, pipeErr := cmd.StdinPipe()
+	if pipeErr != nil {
+		n.mu.Unlock()
+		pcmStream.Close()
+		return pipeErr
+	}
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &outBuf
+
 	if err := cmd.Start(); err != nil {
 		n.lastErr = err.Error()
 		n.mu.Unlock()
+		stdinPipe.Close()
+		pcmStream.Close()
 		return err
 	}
+
+	stopCh := make(chan struct{})
 	n.cmd = cmd
+	n.stopCh = stopCh
 	n.playing = true
 	n.finished = false
 	n.lastErr = ""
 	n.source = localPath
 	n.bookID = bookID
 	n.trackID = trackID
+	n.startSec = startSec
+	n.sampleRate = sampleRate
+	n.channels = channels
+	atomic.StoreInt64(&n.bytesWritten, 0)
 	n.started = time.Now()
 	n.mu.Unlock()
 
-	go func(c *exec.Cmd, buf *bytes.Buffer) {
+	// Pump decoded PCM into GStreamer stdin in background
+	go func(c *exec.Cmd, r io.ReadCloser, w io.WriteCloser, stop chan struct{}, buf *bytes.Buffer) {
+		defer r.Close()
+		chunk := make([]byte, 16384)
+		for {
+			select {
+			case <-stop:
+				_ = w.Close()
+				return
+			default:
+			}
+			nr, rErr := r.Read(chunk)
+			if nr > 0 {
+				nw, wErr := w.Write(chunk[:nr])
+				if nw > 0 {
+					atomic.AddInt64(&n.bytesWritten, int64(nw))
+				}
+				if wErr != nil {
+					break
+				}
+			}
+			if rErr != nil {
+				break
+			}
+		}
+		_ = w.Close()
+
 		waitErr := c.Wait()
 		output := strings.TrimSpace(buf.String())
 		if output != "" {
-			log.Printf("[AUDIO] gst-launch output: %s", output)
+			log.Printf("[AUDIO] gst-launch finished (err=%v): %s", waitErr, output)
 		}
 		n.mu.Lock()
 		defer n.mu.Unlock()
@@ -335,11 +386,9 @@ func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string) erro
 			if waitErr != nil {
 				detail := waitErr.Error()
 				if output != "" {
-					// Surface the most informative line to the Kindle UI
-					lines := strings.Split(output, "\n")
-					for _, ln := range lines {
+					for _, ln := range strings.Split(output, "\n") {
 						low := strings.ToLower(ln)
-						if strings.Contains(low, "error") || strings.Contains(low, "no element") || strings.Contains(low, "could not") {
+						if strings.Contains(low, "error") || strings.Contains(low, "missing") || strings.Contains(low, "could not") {
 							detail = strings.TrimSpace(ln)
 							break
 						}
@@ -351,7 +400,7 @@ func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string) erro
 				n.lastErr = detail
 			}
 		}
-	}(cmd, &outBuf)
+	}(cmd, pcmStream, stdinPipe, stopCh, &outBuf)
 
 	return nil
 }
@@ -359,9 +408,10 @@ func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string) erro
 func (n *NativeAudioController) Status() map[string]any {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	elapsed := 0.0
+	elapsed := n.startSec
 	if n.playing {
-		elapsed = time.Since(n.started).Seconds()
+		// Use wall clock anchored at startSec (accurate while GStreamer paces PCM sink)
+		elapsed = n.startSec + time.Since(n.started).Seconds()
 	}
 	return map[string]any{
 		"playing":  n.playing,
@@ -400,9 +450,10 @@ func (s *Server) handleAudioPlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		BookID     string `json:"bookId"`
-		BundlePath string `json:"bundlePath"`
-		TrackID    string `json:"trackId"`
+		BookID     string  `json:"bookId"`
+		BundlePath string  `json:"bundlePath"`
+		TrackID    string  `json:"trackId"`
+		StartSec   float64 `json:"startSec"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -422,7 +473,7 @@ func (s *Server) handleAudioPlay(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := s.audio.PlayFile(localFile, req.BookID, req.TrackID); err != nil {
+	if err := s.audio.PlayFile(localFile, req.BookID, req.TrackID, req.StartSec); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

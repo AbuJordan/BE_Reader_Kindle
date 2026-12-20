@@ -18,7 +18,7 @@ import {
   queryWordAlign,
   fetchAudiobookSync,
   fetchTtsManifest,
-  lookupDictionary,
+  requestAiTranslate,
   playNativeAudio,
   stopNativeAudio,
   getNativeAudioStatus,
@@ -27,6 +27,7 @@ import {
   saveState,
 } from '../services/KindleBridge';
 import FloatingTranslationCard from './FloatingTranslationCard';
+import WordAnalysisPane from './WordAnalysisPane';
 import TocDrawer from './TocDrawer';
 import ReaderSettingsModal from './ReaderSettingsModal';
 import TtsAudioBar from './TtsAudioBar';
@@ -93,9 +94,17 @@ export default function Reader(props) {
   var card = _card[0];
   var setCard = _card[1];
 
-  var _dict = useState(null);
-  var dictState = _dict[0];
-  var setDictState = _dict[1];
+  var _aiLit = useState(null);
+  var aiLiteral = _aiLit[0];
+  var setAiLiteral = _aiLit[1];
+
+  var _waTarget = useState(null);
+  var wordAnalysisTarget = _waTarget[0];
+  var setWordAnalysisTarget = _waTarget[1];
+
+  var _waTab = useState('ai');
+  var wordAnalysisTab = _waTab[0];
+  var setWordAnalysisTab = _waTab[1];
 
   var _flash = useState(false);
   var isFlashing = _flash[0];
@@ -132,6 +141,7 @@ export default function Reader(props) {
   var restoredProgressRef = useRef(null);
   var allProgressRef = useRef({});
   var currentTrackIdxRef = useRef(0);
+  var lastElapsedSecRef = useRef(0);
   var ttsClipIdxRef = useRef(0);
 
   var isRtl = settings.rtlOverride === 'rtl'
@@ -252,7 +262,7 @@ export default function Reader(props) {
     setLoading(true);
     setError('');
     setCard(null);
-    setDictState(null);
+    setAiLiteral(null);
 
     fetchChapterData(bookSummary.id, chapterIndex)
       .then(function (data) {
@@ -330,7 +340,7 @@ export default function Reader(props) {
     if (now - lastTurnTsRef.current < 320) return;
     lastTurnTsRef.current = now;
     setCard(null);
-    setDictState(null);
+    setAiLiteral(null);
 
     if (currentPage + 1 < totalPages) {
       var nextP = currentPage + 1;
@@ -351,7 +361,7 @@ export default function Reader(props) {
     if (now - lastTurnTsRef.current < 320) return;
     lastTurnTsRef.current = now;
     setCard(null);
-    setDictState(null);
+    setAiLiteral(null);
 
     if (currentPage > 0) {
       var prevP = currentPage - 1;
@@ -397,21 +407,26 @@ export default function Reader(props) {
     }
   }
 
-  function playTrackOrClip(bundlePath, label, trackIdForSync) {
+  function playTrackOrClip(bundlePath, label, trackIdForSync, startSec) {
     stopAllAudio();
     setAudioState('loading');
     setAudioLabel(label || 'Playing...');
+    var resumeFrom = Number(startSec || 0);
 
     if (supportsHtml5Audio() && htmlAudioRef.current) {
-      // Desktop dev browser playback via HTTP 206 Byte-Range stream
       var el = htmlAudioRef.current;
       el.src = '/api/books/' + encodeURIComponent(bookSummary.id) + '/bundle/' + bundlePath;
+      if (resumeFrom > 0) {
+        try { el.currentTime = resumeFrom; } catch (_) {}
+      }
       el.ontimeupdate = function () {
+        lastElapsedSecRef.current = el.currentTime || 0;
         if (trackIdForSync !== null && trackIdForSync !== undefined) {
           syncSentenceFromTimestamp(trackIdForSync, el.currentTime || 0);
         }
       };
       el.onended = function () {
+        lastElapsedSecRef.current = 0;
         setAudioState('idle');
         setAudioLabel('Finished');
       };
@@ -430,8 +445,8 @@ export default function Reader(props) {
       return;
     }
 
-    // Kindle native GStreamer 1.0 playback via companion server
-    playNativeAudio(bookSummary.id, bundlePath, trackIdForSync)
+    // Kindle native GStreamer 1.0 pure-Go PCM playback via companion server
+    playNativeAudio(bookSummary.id, bundlePath, trackIdForSync, resumeFrom)
       .then(function (res) {
         if (!res || !res.ok) {
           setAudioState('idle');
@@ -444,6 +459,7 @@ export default function Reader(props) {
             .then(function (st) {
               if (!st) return;
               if (st.playing) {
+                lastElapsedSecRef.current = st.elapsed || 0;
                 if (trackIdForSync !== null && trackIdForSync !== undefined) {
                   syncSentenceFromTimestamp(trackIdForSync, st.elapsed || 0);
                 }
@@ -473,7 +489,7 @@ export default function Reader(props) {
       var idx = Math.max(0, Math.min(tracks.length - 1, currentTrackIdxRef.current));
       var tr = tracks[idx];
       if (tr && tr.file) {
-        playTrackOrClip(tr.file, tr.title || ('Track ' + (idx + 1)), tr.id);
+        playTrackOrClip(tr.file, tr.title || ('Track ' + (idx + 1)), tr.id, lastElapsedSecRef.current);
       }
     } else if (hasTtsCache) {
       var clips = ttsManifest.clips;
@@ -481,24 +497,25 @@ export default function Reader(props) {
       var clip = clips[cIdx];
       if (clip && clip.file) {
         if (clip.sentenceId) setActiveSentenceId(clip.sentenceId);
-        playTrackOrClip('audio/' + clip.file, 'TTS ' + (cIdx + 1) + '/' + clips.length, null);
+        playTrackOrClip('audio/' + clip.file, 'TTS ' + (cIdx + 1) + '/' + clips.length, null, 0);
       }
     }
   }
 
   function handleAudioStep(delta) {
+    lastElapsedSecRef.current = 0;
     if (hasAudiobook) {
       var tracks = audiobookSync.tracks;
       currentTrackIdxRef.current = Math.max(0, Math.min(tracks.length - 1, currentTrackIdxRef.current + delta));
       var tr = tracks[currentTrackIdxRef.current];
-      if (tr && tr.file) playTrackOrClip(tr.file, tr.title || ('Track ' + (currentTrackIdxRef.current + 1)), tr.id);
+      if (tr && tr.file) playTrackOrClip(tr.file, tr.title || ('Track ' + (currentTrackIdxRef.current + 1)), tr.id, 0);
     } else if (hasTtsCache) {
       var clips = ttsManifest.clips;
       ttsClipIdxRef.current = Math.max(0, Math.min(clips.length - 1, ttsClipIdxRef.current + delta));
       var clip = clips[ttsClipIdxRef.current];
       if (clip && clip.file) {
         if (clip.sentenceId) setActiveSentenceId(clip.sentenceId);
-        playTrackOrClip('audio/' + clip.file, 'TTS ' + (ttsClipIdxRef.current + 1) + '/' + clips.length, null);
+        playTrackOrClip('audio/' + clip.file, 'TTS ' + (ttsClipIdxRef.current + 1) + '/' + clips.length, null, 0);
       }
     }
   }
@@ -529,7 +546,7 @@ export default function Reader(props) {
           if (fnTarget) fnText = fnTarget.textContent || '';
         }
       }
-      setDictState(null);
+      setAiLiteral(null);
       setCard({
         mode: 'footnote',
         html: escapeHtml(fnText || '(Footnote content not found)').replace(/\n/g, '<br/>'),
@@ -562,7 +579,7 @@ export default function Reader(props) {
         ? buildHighlightedTranslationHtml(trgEl, [])
         : escapeHtml('(No inline translation found for this sentence)');
 
-      setDictState(null);
+      setAiLiteral(null);
       setCard({
         mode: 'translation',
         srcId: srcEl.id,
@@ -623,53 +640,58 @@ export default function Reader(props) {
   }
 
   function handleToggleStar() {
-    if (!card || !card.wordText || !onSaveWordItem) return;
+    var activeWord = (wordAnalysisTarget && wordAnalysisTarget.word) || (card && card.wordText);
+    if (!activeWord || !onSaveWordItem) return;
     onSaveWordItem({
-      id: bookSummary.id + '_' + card.wordText.toLowerCase(),
+      id: bookSummary.id + '_' + activeWord.toLowerCase(),
       bookId: bookSummary.id,
       bookTitle: bookSummary.title,
       chapterTitle: (chapter && chapter.title) || '',
-      word: card.wordText,
-      wordLower: card.wordText.toLowerCase(),
-      lemma: card.wordLemma || '',
-      sentence: card.sourceText || '',
-      translation: card.translationText || '',
-      definition: (dictState && dictState.definition) || '',
-      srcLang: card.srcLang || '',
-      trgLang: card.trgLang || '',
+      word: activeWord,
+      wordLower: activeWord.toLowerCase(),
+      lemma: (wordAnalysisTarget && wordAnalysisTarget.lemma) || (card && card.wordLemma) || '',
+      sentence: (wordAnalysisTarget && wordAnalysisTarget.sentence) || (card && card.sourceText) || '',
+      translation: (wordAnalysisTarget && wordAnalysisTarget.translation) || (card && card.translationText) || '',
+      definition: '',
+      srcLang: (wordAnalysisTarget && wordAnalysisTarget.srcLang) || (card && card.srcLang) || '',
+      trgLang: (wordAnalysisTarget && wordAnalysisTarget.trgLang) || (card && card.trgLang) || '',
       createdAt: Date.now(),
     });
   }
 
-  function handleDefineWord() {
+  function handleOpenWordAnalysis(initialTab) {
     if (!card || !card.wordText) return;
-    setDictState({ loading: true, definition: '', source: '', examples: [] });
-    lookupDictionary(card.wordText, card.wordLemma, card.srcLang, card.trgLang)
+    setWordAnalysisTab(initialTab || 'ai');
+    setWordAnalysisTarget({
+      bookId: bookSummary.id,
+      srcId: card.srcId || '',
+      word: card.wordText,
+      lemma: card.wordLemma || '',
+      sentence: card.sourceText || '',
+      translation: card.translationText || '',
+      srcLang: card.srcLang || 'de',
+      trgLang: card.trgLang || 'en',
+    });
+  }
+
+  function handleRequestAiLiteral() {
+    if (!card || !card.sourceText) return;
+    setAiLiteral({ loading: true, text: '', error: '' });
+    requestAiTranslate({
+      sentence: card.sourceText,
+      word: card.wordText || '',
+      srcLang: card.srcLang || '',
+      tgtLang: card.trgLang || 'en',
+    })
       .then(function (res) {
-        var defText = '';
-        if (res && res.definition) {
-          defText = res.definition;
-        } else if (res && res.translations && res.translations.length) {
-          defText = res.translations.join(', ');
-        } else if (res && res.gloss) {
-          defText = res.gloss;
+        if (res && res.ok) {
+          setAiLiteral({ loading: false, text: res.translation || '', error: '' });
         } else {
-          defText = 'No definition found.';
+          setAiLiteral({ loading: false, text: '', error: (res && res.error) || 'AI translation failed' });
         }
-        setDictState({
-          loading: false,
-          source: (res && res.source) || 'dict',
-          definition: defText,
-          examples: (res && res.examples) || [],
-        });
       })
       .catch(function (err) {
-        setDictState({
-          loading: false,
-          source: 'error',
-          error: String(err),
-          examples: [],
-        });
+        setAiLiteral({ loading: false, text: '', error: String(err) });
       });
   }
 
@@ -761,7 +783,10 @@ export default function Reader(props) {
         audioState={audioState}
         audioLabel={audioLabel}
         onAudioPlayPause={handleAudioPlayPause}
-        onAudioStop={stopAllAudio}
+        onAudioStop={function () {
+          lastElapsedSecRef.current = 0;
+          stopAllAudio();
+        }}
         onAudioPrev={function () { handleAudioStep(-1); }}
         onAudioNext={function () { handleAudioStep(1); }}
       />
@@ -769,14 +794,29 @@ export default function Reader(props) {
       {/* Floating Translation / Footnote Card */}
       <FloatingTranslationCard
         card={card}
-        dictState={dictState}
+        aiLiteral={aiLiteral}
         isStarred={isCurrentWordStarred()}
         onClose={function () {
           setCard(null);
-          setDictState(null);
+          setAiLiteral(null);
         }}
         onToggleStar={handleToggleStar}
-        onDefineWord={handleDefineWord}
+        onOpenWordAnalysis={handleOpenWordAnalysis}
+        onRequestAiLiteral={handleRequestAiLiteral}
+      />
+
+      {/* Full Multi-Tab Word Analysis Pane (AI Analysis / Dictionary / Concordance) */}
+      <WordAnalysisPane
+        target={wordAnalysisTarget}
+        initialTab={wordAnalysisTab}
+        isStarred={isCurrentWordStarred()}
+        onToggleStar={handleToggleStar}
+        onClose={function () { setWordAnalysisTarget(null); }}
+        onJumpToChapter={function (idx) {
+          pendingEndJumpRef.current = false;
+          setChapterIndex(idx);
+          persistProgress(idx, 0, 1);
+        }}
       />
 
       {/* TOC Drawer */}

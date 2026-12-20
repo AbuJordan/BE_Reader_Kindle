@@ -191,11 +191,25 @@ export function lookupDictionary(word, lemma, srcLang, tgtLang) {
   return apiRequest('GET', '/api/dict/lookup' + q);
 }
 
-export function playNativeAudio(bookId, bundlePath, trackId) {
+export function fetchConcordance(bookId, word, lemma) {
+  var q = '?word=' + encodeURIComponent(word || '') + '&lemma=' + encodeURIComponent(lemma || '');
+  return apiRequest('GET', '/api/books/' + encodeURIComponent(bookId) + '/concordance' + q);
+}
+
+export function requestAiExplain(payload) {
+  return apiRequest('POST', '/api/ai/explain', payload);
+}
+
+export function requestAiTranslate(payload) {
+  return apiRequest('POST', '/api/ai/translate', payload);
+}
+
+export function playNativeAudio(bookId, bundlePath, trackId, startSec) {
   return apiRequest('POST', '/api/audio/play', {
     bookId: bookId,
     bundlePath: bundlePath,
     trackId: String(trackId || ''),
+    startSec: Number(startSec || 0),
   });
 }
 

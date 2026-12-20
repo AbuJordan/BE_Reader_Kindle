@@ -57,8 +57,8 @@ while [ "$WAIT_I" -lt 8 ]; do
 done
 
 # Sync Mesquite bootstrap WAF (config.xml + index.html) to /var/local/mesquite/ with world-readable perms
-cp "$EXT_DIR/mesquite/config.xml" "$MESQUITE_DST/config.xml"
-cp "$EXT_DIR/mesquite/index.html" "$MESQUITE_DST/index.html"
+cp -f "$EXT_DIR/mesquite/config.xml" "$MESQUITE_DST/config.xml"
+cp -f "$EXT_DIR/mesquite/index.html" "$MESQUITE_DST/index.html"
 chmod 755 "$MESQUITE_DST"
 chmod 644 "$MESQUITE_DST/config.xml" "$MESQUITE_DST/index.html"
 
@@ -88,8 +88,10 @@ if command -v lipc-set-prop >/dev/null 2>&1; then
     gst-inspect-1.0 2>&1
     echo "=== xprop / xwininfo availability ==="
     command -v xprop xwininfo xdotool 2>&1
-    echo "=== Mesquite config.xml viewmodes/chrome examples ==="
-    grep -rnE "viewmodes|chrome|PC:|fullscreen|titleBar" /var/local/mesquite/*/config.xml 2>/dev/null | head -n 40
+    echo "=== /var/local/mesquite/ku/config.xml (Disable system chrome reference) ==="
+    cat /var/local/mesquite/ku/config.xml 2>/dev/null | head -n 45
+    echo "=== /var/local/mesquite/be-reader/config.xml (active) ==="
+    cat /var/local/mesquite/be-reader/config.xml 2>/dev/null
   } > "/mnt/us/be_audio_chrome_diag.txt" 2>&1
   # Ensure any cached Mesquite instance reloads fresh config.xml/index.html
   pkill -f "mesquite -l $APP_ID" 2>/dev/null || true

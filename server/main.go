@@ -90,6 +90,9 @@ func main() {
 	mux.HandleFunc("/api/audio/play", srv.handleAudioPlay)
 	mux.HandleFunc("/api/audio/stop", srv.handleAudioStop)
 	mux.HandleFunc("/api/dict/lookup", srv.handleDictionaryLookup)
+	mux.HandleFunc("/api/ai/status", srv.handleAIStatus)
+	mux.HandleFunc("/api/ai/explain", srv.handleAIExplain)
+	mux.HandleFunc("/api/ai/translate", srv.handleAITranslate)
 	mux.HandleFunc("/api/books", srv.handleBooksList)
 	mux.HandleFunc("/api/books/", srv.handleBookSubroutes)
 	mux.HandleFunc("/api/state/", srv.handleState)
@@ -378,6 +381,16 @@ func (s *Server) handleBookSubroutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
+
+	case "concordance":
+		word := r.URL.Query().Get("word")
+		lemma := r.URL.Query().Get("lemma")
+		hits, err := s.library.SearchConcordance(book, word, lemma, 20)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"hits": hits})
 
 	case "audiobook":
 		if sub == "sync" {

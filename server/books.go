@@ -773,3 +773,87 @@ func (l *BookLibrary) ExtractBundleFile(book *BookSummary, innerPath string) (st
 	}
 	return "", os.ErrNotExist
 }
+
+type ConcordanceHit struct {
+	ChapterIndex int    `json:"chapterIndex"`
+	ChapterTitle string `json:"chapterTitle"`
+	SrcText      string `json:"srcText"`
+	TrgText      string `json:"trgText"`
+}
+
+var (
+	srcSpanBlockRe = regexp.MustCompile(`(?is)<span\b[^>]*class=["'][^"']*\bsrc\b[^"']*["'][^>]*\bid=["']src_([^"']+)["'][^>]*>(.*?)</span>`)
+	trgSpanBlockRe = regexp.MustCompile(`(?is)<span\b[^>]*\bid=["']trg_([^"']+)["'][^>]*>(.*?)</span>`)
+	wsCollapseRe   = regexp.MustCompile(`\s+`)
+)
+
+func cleanPlainText(html string) string {
+	txt := stripTagRe.ReplaceAllString(html, " ")
+	return strings.TrimSpace(wsCollapseRe.ReplaceAllString(txt, " "))
+}
+
+// SearchConcordance scans chapters of a book for other occurrences of a word or lemma.
+func (l *BookLibrary) SearchConcordance(book *BookSummary, word, lemma string, limit int) ([]ConcordanceHit, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	needleWord := strings.ToLower(strings.TrimSpace(word))
+	needleLemma := strings.ToLower(strings.TrimSpace(lemma))
+	if needleWord == "" && needleLemma == "" {
+		return []ConcordanceHit{}, nil
+	}
+
+	manifest, err := l.LoadManifest(book)
+	if err != nil {
+		return nil, err
+	}
+	zr, err := l.openEpubReader(book)
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+
+	hits := []ConcordanceHit{}
+	for _, sp := range manifest.Spine {
+		rawBytes, err := readZipFileBytes(zr.File, sp.Href)
+		if err != nil {
+			continue
+		}
+		rawHTML := string(rawBytes)
+		lowHTML := strings.ToLower(rawHTML)
+		if (needleLemma == "" || !strings.Contains(lowHTML, needleLemma)) &&
+			(needleWord == "" || !strings.Contains(lowHTML, needleWord)) {
+			continue
+		}
+
+		// Index translations by suffix ID
+		trgMap := make(map[string]string)
+		for _, tm := range trgSpanBlockRe.FindAllStringSubmatch(rawHTML, -1) {
+			trgMap[tm[1]] = cleanPlainText(tm[2])
+		}
+
+		for _, sm := range srcSpanBlockRe.FindAllStringSubmatch(rawHTML, -1) {
+			suffix := sm[1]
+			inner := sm[2]
+			lowInner := strings.ToLower(inner)
+			matched := false
+			if needleLemma != "" && strings.Contains(lowInner, `data-l="`+needleLemma+`"`) {
+				matched = true
+			} else if needleWord != "" && strings.Contains(strings.ToLower(cleanPlainText(inner)), needleWord) {
+				matched = true
+			}
+			if matched {
+				hits = append(hits, ConcordanceHit{
+					ChapterIndex: sp.Index,
+					ChapterTitle: sp.Title,
+					SrcText:      cleanPlainText(inner),
+					TrgText:      trgMap[suffix],
+				})
+				if len(hits) >= limit {
+					return hits, nil
+				}
+			}
+		}
+	}
+	return hits, nil
+}

@@ -1,9 +1,9 @@
 import React from 'react';
 
 /**
- * High-contrast monochrome E-Ink Translation / Footnote / Word-Define Popup Card.
- * Positioned as a clean bottom sheet so it never clips off narrow or 300-PPI Kindle screens
- * and never triggers awkward scroll jumps in AppleWebKit/534.26+.
+ * High-contrast monochrome E-Ink Translation / Footnote Bottom Sheet.
+ * Includes direct one-tap buttons for the full Word Analysis Pane (AI / Dictionary / Concordance),
+ * AI Literal Translation, and Save Word.
  */
 export default function FloatingTranslationCard(props) {
   var card = props.card;
@@ -11,8 +11,8 @@ export default function FloatingTranslationCard(props) {
 
   var isFootnote = card.mode === 'footnote';
   var isAi = Boolean(card.isAi);
-  var dictState = props.dictState;
   var isStarred = Boolean(props.isStarred);
+  var aiLiteral = props.aiLiteral;
 
   return (
     <div
@@ -37,7 +37,7 @@ export default function FloatingTranslationCard(props) {
           <span className="be-popup-badges">
             {!isFootnote && (
               <span className="badge">
-                {isAi ? 'AI Fallback' : 'Human Translation'}
+                {isAi ? 'AI Fallback' : 'Human'}
               </span>
             )}
             <button
@@ -56,47 +56,55 @@ export default function FloatingTranslationCard(props) {
           dangerouslySetInnerHTML={{ __html: card.html || '' }}
         />
 
-        {!isFootnote && card.wordText && (
-          <div className="be-popup-actions">
-            <button
-              type="button"
-              className={'eink-btn-sm' + (isStarred ? ' primary' : '')}
-              onClick={props.onToggleStar}
-            >
-              {isStarred ? 'Saved in Words' : 'Save Word'}
-            </button>
-            <button
-              type="button"
-              className="eink-btn-sm"
-              onClick={props.onDefineWord}
-              disabled={dictState && dictState.loading}
-            >
-              {dictState && dictState.loading ? 'Looking up...' : 'Define Word'}
-            </button>
+        {aiLiteral && (aiLiteral.loading || aiLiteral.text || aiLiteral.error) && (
+          <div className="be-popup-dict">
+            <div className="be-popup-dict-title">AI Literal Translation (OpenRouter)</div>
+            {aiLiteral.loading ? (
+              <div>Translating...</div>
+            ) : aiLiteral.error ? (
+              <div>{aiLiteral.error}</div>
+            ) : (
+              <div>{aiLiteral.text}</div>
+            )}
           </div>
         )}
 
-        {dictState && (dictState.definition || dictState.error) && (
-          <div className="be-popup-dict">
-            <div className="be-popup-dict-title">
-              Dictionary ({dictState.source || 'lookup'})
-            </div>
-            {dictState.error ? (
-              <div>{dictState.error}</div>
-            ) : (
-              <div>{dictState.definition}</div>
+        {!isFootnote && (
+          <div className="be-popup-actions">
+            {card.wordText && (
+              <button
+                type="button"
+                className="eink-btn-sm primary"
+                onClick={function () { props.onOpenWordAnalysis('ai'); }}
+              >
+                Word Analysis
+              </button>
             )}
-            {dictState.examples && dictState.examples.length > 0 && (
-              <div className="be-popup-examples">
-                {dictState.examples.slice(0, 3).map(function (ex, idx) {
-                  return (
-                    <div key={idx} className="be-popup-ex-item">
-                      <div><strong>{ex.source || ''}</strong></div>
-                      <div>{ex.target || ''}</div>
-                    </div>
-                  );
-                })}
-              </div>
+            {card.wordText && (
+              <button
+                type="button"
+                className="eink-btn-sm"
+                onClick={function () { props.onOpenWordAnalysis('dict'); }}
+              >
+                Dictionary
+              </button>
+            )}
+            <button
+              type="button"
+              className="eink-btn-sm"
+              onClick={props.onRequestAiLiteral}
+              disabled={aiLiteral && aiLiteral.loading}
+            >
+              AI Literal
+            </button>
+            {card.wordText && (
+              <button
+                type="button"
+                className={'eink-btn-sm' + (isStarred ? ' primary' : '')}
+                onClick={props.onToggleStar}
+              >
+                {isStarred ? 'Saved' : 'Save Word'}
+              </button>
             )}
           </div>
         )}
