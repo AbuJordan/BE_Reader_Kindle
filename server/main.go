@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -133,11 +134,26 @@ func (s *Server) handleSystemStop(w http.ResponseWriter, r *http.Request) {
 	s.audio.Stop()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopping": true})
 	go func() {
-		// Return cleanly to Kindle Home Screen if running on Kindle OS
+		log.Printf("[BE-Kindle] Exit requested — closing Mesquite WAF and returning to Kindle Home")
+		// 1. Ask appmgrd to stop our Mesquite app (with strict 2s timeout so it can never hang)
 		if lipcBin, err := exec.LookPath("lipc-set-prop"); err == nil {
-			_ = exec.Command(lipcBin, "com.lab126.appmgrd", "start", "app://com.lab126.booklet.home").Run()
+			ctx1, cancel1 := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = exec.CommandContext(ctx1, lipcBin, "com.lab126.appmgrd", "stop", "app://com.bilingualedition.reader").Run()
+			cancel1()
 		}
-		time.Sleep(250 * time.Millisecond)
+		// 2. Ensure our Mesquite process actually terminates so Kindle returns to Home Library immediately
+		if pkillBin, err := exec.LookPath("pkill"); err == nil {
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = exec.CommandContext(ctx2, pkillBin, "-f", "mesquite -l com.bilingualedition.reader").Run()
+			cancel2()
+		}
+		// 3. Fallback: bring Kindle Home booklet forward if still needed
+		if lipcBin, err := exec.LookPath("lipc-set-prop"); err == nil {
+			ctx3, cancel3 := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = exec.CommandContext(ctx3, lipcBin, "com.lab126.appmgrd", "start", "app://com.lab126.booklet.home").Run()
+			cancel3()
+		}
+		time.Sleep(200 * time.Millisecond)
 		os.Exit(0)
 	}()
 }
