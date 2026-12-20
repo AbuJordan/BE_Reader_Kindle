@@ -1,7 +1,7 @@
 /**
  * KindleBridge.js
  * Unified platform bridge for Kindle Mesquite (WAF) WebKit + local Go companion server.
- * Uses XMLHttpRequest directly for maximum compatibility with legacy WebKit engines.
+ * Uses XMLHttpRequest directly for 100% compatibility with AppleWebKit/534.26+ (Safari 5.0).
  */
 
 var API_BASE = '';
@@ -66,9 +66,15 @@ export function isKindleMesquite() {
   return Boolean(getKindleObject());
 }
 
-/**
- * Safely enumerates available window.kindle namespaces and methods without throwing.
- */
+export function supportsHtml5Audio() {
+  try {
+    var el = document.createElement('audio');
+    return Boolean(el && typeof el.canPlayType === 'function');
+  } catch (_) {
+    return false;
+  }
+}
+
 export function introspectKindleBridge() {
   var k = getKindleObject();
   if (!k) {
@@ -114,7 +120,12 @@ export function configureKindleChrome(title) {
   return false;
 }
 
-export function exitKindleApp() {
+export function exitKindleApp(stopServerToo) {
+  if (stopServerToo) {
+    try {
+      apiRequest('POST', '/api/system/stop', {}).catch(function () {});
+    } catch (_) {}
+  }
   var k = getKindleObject();
   try {
     if (k && k.appmgr && typeof k.appmgr.back === 'function') {
@@ -131,7 +142,7 @@ export function exitKindleApp() {
   return false;
 }
 
-// Companion server endpoints
+// Companion server APIs
 export function fetchHealth() {
   return apiRequest('GET', '/api/health');
 }
@@ -156,12 +167,44 @@ export function fetchBookManifest(bookId) {
   return apiRequest('GET', '/api/books/' + encodeURIComponent(bookId) + '/manifest');
 }
 
-export function fetchChapterHtml(bookId, chapterIndex) {
-  return apiRequest('GET', '/api/books/' + encodeURIComponent(bookId) + '/chapter/' + chapterIndex, null, { rawText: true });
+export function fetchChapterData(bookId, chapterIndex) {
+  return apiRequest('GET', '/api/books/' + encodeURIComponent(bookId) + '/chapter/' + chapterIndex);
 }
 
 export function queryWordAlign(bookId, wordId) {
   return apiRequest('GET', '/api/books/' + encodeURIComponent(bookId) + '/align?wordId=' + encodeURIComponent(wordId));
+}
+
+export function fetchAudiobookSync(bookId) {
+  return apiRequest('GET', '/api/books/' + encodeURIComponent(bookId) + '/audiobook/sync');
+}
+
+export function fetchTtsManifest(bookId) {
+  return apiRequest('GET', '/api/books/' + encodeURIComponent(bookId) + '/tts/manifest');
+}
+
+export function lookupDictionary(word, lemma, srcLang, tgtLang) {
+  var q = '?word=' + encodeURIComponent(word || '') +
+    '&lemma=' + encodeURIComponent(lemma || '') +
+    '&src=' + encodeURIComponent(srcLang || 'de') +
+    '&tgt=' + encodeURIComponent(tgtLang || 'en');
+  return apiRequest('GET', '/api/dict/lookup' + q);
+}
+
+export function playNativeAudio(bookId, bundlePath, trackId) {
+  return apiRequest('POST', '/api/audio/play', {
+    bookId: bookId,
+    bundlePath: bundlePath,
+    trackId: String(trackId || ''),
+  });
+}
+
+export function stopNativeAudio() {
+  return apiRequest('POST', '/api/audio/stop', {});
+}
+
+export function getNativeAudioStatus() {
+  return apiRequest('GET', '/api/audio/status');
 }
 
 export function loadState(key) {

@@ -1,11 +1,13 @@
-/* High-contrast 16-level grayscale E-Ink stylesheet for Kindle Mesquite WebKit.
- * Deliberately avoids CSS flexbox `gap`, gradients, box-shadows, backdrop-filter,
- * and CSS transitions/animations to stay fast & artifact-free on legacy WebKit + E-Ink.
+/* High-contrast 16-level grayscale E-Ink stylesheet for Kindle Mesquite (AppleWebKit/534.26+).
+ * Deliberately avoids CSS flexbox/gap, CSS custom properties (unsupported in Safari 5.0!),
+ * gradients, box-shadows, backdrop-filter, and transitions/animations.
+ * Automatically scales UI up on 300-PPI Kindles (body.ppi-high, e.g. KT6 1072x1232).
  */
 
 * {
   box-sizing: border-box;
-  -webkit-tap-highlight-color: rgba(0, 0, 0, 0.12);
+  -webkit-box-sizing: border-box;
+  -webkit-tap-highlight-color: rgba(0, 0, 0, 0.14);
 }
 
 html,
@@ -16,12 +18,66 @@ body {
   height: 100%;
   background: #ffffff;
   color: #000000;
-  font-family: Georgia, "Bookerly", serif;
+  font-family: Bookerly, Georgia, serif;
   font-size: 18px;
   line-height: 1.45;
-  -webkit-font-smoothing: antialiased;
 }
 
+body.ppi-high {
+  font-size: 26px;
+}
+
+body.dark-mode,
+body.dark-mode .app-shell,
+body.dark-mode .top-bar,
+body.dark-mode .card,
+body.dark-mode .book-row,
+body.dark-mode .be-reader-root,
+body.dark-mode .be-reader-topbar,
+body.dark-mode .be-reader-viewport,
+body.dark-mode .be-bottom-bar,
+body.dark-mode .be-popup-card,
+body.dark-mode .be-modal-panel {
+  background: #000000;
+  color: #ffffff;
+  border-color: #ffffff;
+}
+
+body.dark-mode .eink-btn,
+body.dark-mode .eink-btn-sm,
+body.dark-mode .eink-btn-nav,
+body.dark-mode .be-toc-row {
+  background: #000000;
+  color: #ffffff;
+  border-color: #ffffff;
+}
+
+body.dark-mode .eink-btn.active,
+body.dark-mode .eink-btn.primary,
+body.dark-mode .eink-btn-sm.primary,
+body.dark-mode .be-toc-row.active {
+  background: #ffffff;
+  color: #000000;
+}
+
+body.dark-mode .status-banner,
+body.dark-mode .code-block,
+body.dark-mode .be-popup-dict {
+  background: #1a1a1a;
+  color: #ffffff;
+  border-color: #ffffff;
+}
+
+body.dark-mode .badge {
+  border-color: #ffffff;
+  color: #ffffff;
+}
+
+body.dark-mode .book-row-meta {
+  color: #cccccc;
+}
+
+/* Shell & Navigation */
 .app-shell {
   min-height: 100%;
   background: #ffffff;
@@ -30,16 +86,19 @@ body {
 
 .top-bar {
   border-bottom: 2px solid #000000;
-  padding: 12px 16px;
+  padding: 14px 18px;
   background: #ffffff;
-  overflow: hidden;
 }
 
 .top-bar-title {
-  font-family: sans-serif;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
   font-size: 20px;
   font-weight: 700;
-  margin: 0 0 10px 0;
+  margin: 0 0 12px 0;
+}
+
+body.ppi-high .top-bar-title {
+  font-size: 28px;
 }
 
 .top-bar-nav {
@@ -47,19 +106,27 @@ body {
   padding: 0;
 }
 
+/* Buttons */
 .eink-btn {
   display: inline-block;
-  margin: 0 8px 8px 0;
+  margin: 0 10px 10px 0;
   padding: 10px 16px;
   min-height: 46px;
   border: 2px solid #000000;
   background: #ffffff;
   color: #000000;
-  font-family: sans-serif;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
   font-size: 16px;
   font-weight: 700;
   cursor: pointer;
-  border-radius: 3px;
+  border-radius: 4px;
+}
+
+body.ppi-high .eink-btn {
+  padding: 14px 22px;
+  min-height: 64px;
+  font-size: 24px;
+  border-width: 3px;
 }
 
 .eink-btn.active,
@@ -74,26 +141,193 @@ body {
   background: #f2f2f2;
 }
 
-.main-content {
-  padding: 16px;
+.eink-btn-sm {
+  display: inline-block;
+  margin: 0 0 0 8px;
+  padding: 6px 12px;
+  min-height: 40px;
+  border: 2px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  border-radius: 3px;
 }
 
-.card {
+body.ppi-high .eink-btn-sm {
+  padding: 10px 18px;
+  min-height: 56px;
+  font-size: 22px;
+  border-width: 2px;
+}
+
+.eink-btn-sm.primary {
+  background: #000000;
+  color: #ffffff;
+}
+
+.eink-btn-nav {
+  display: inline-block;
+  padding: 8px 16px;
+  min-height: 44px;
+  min-width: 100px;
   border: 2px solid #000000;
-  padding: 14px 16px;
+  background: #ffffff;
+  color: #000000;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+body.ppi-high .eink-btn-nav {
+  padding: 12px 24px;
+  min-height: 62px;
+  min-width: 160px;
+  font-size: 24px;
+  border-width: 3px;
+}
+
+/* Main Content & Cards */
+.main-content {
+  padding: 18px;
+}
+
+body.ppi-high .main-content {
+  padding: 24px;
+}
+
+.card,
+.book-row {
+  border: 2px solid #000000;
+  padding: 16px;
   margin-bottom: 16px;
   background: #ffffff;
 }
 
+body.ppi-high .card,
+body.ppi-high .book-row {
+  border-width: 3px;
+  padding: 22px;
+  margin-bottom: 20px;
+}
+
 .card-title {
-  font-family: sans-serif;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
   font-size: 18px;
   font-weight: 700;
   margin: 0 0 10px 0;
   padding-bottom: 6px;
-  border-bottom: 1px solid #000000;
+  border-bottom: 2px solid #000000;
 }
 
+body.ppi-high .card-title {
+  font-size: 26px;
+}
+
+.status-banner {
+  border: 2px solid #000000;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  background: #efefef;
+}
+
+body.ppi-high .status-banner {
+  padding: 14px 18px;
+  font-size: 22px;
+}
+
+.book-row-title {
+  font-size: 21px;
+  font-weight: 700;
+  margin: 0 0 6px 0;
+}
+
+body.ppi-high .book-row-title {
+  font-size: 30px;
+}
+
+.book-row-meta {
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  color: #333333;
+  margin: 0 0 10px 0;
+}
+
+body.ppi-high .book-row-meta {
+  font-size: 21px;
+}
+
+.be-book-card-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.be-book-cover-cell {
+  width: 96px;
+  vertical-align: top;
+  padding-right: 16px;
+}
+
+body.ppi-high .be-book-cover-cell {
+  width: 140px;
+  padding-right: 22px;
+}
+
+.be-book-cover-img {
+  width: 88px;
+  height: auto;
+  border: 2px solid #000000;
+  display: block;
+}
+
+body.ppi-high .be-book-cover-img {
+  width: 126px;
+}
+
+.be-badge-strip {
+  margin-bottom: 12px;
+}
+
+.badge {
+  display: inline-block;
+  border: 2px solid #000000;
+  padding: 2px 8px;
+  margin: 0 8px 6px 0;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+body.ppi-high .badge {
+  padding: 4px 12px;
+  font-size: 18px;
+}
+
+.code-block {
+  font-family: monospace;
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #f5f5f5;
+  border: 2px solid #000000;
+  padding: 10px;
+  margin-top: 8px;
+}
+
+body.ppi-high .code-block {
+  font-size: 19px;
+  padding: 14px;
+}
+
+/* Probe Tables */
 .kv-table {
   width: 100%;
   border-collapse: collapse;
@@ -101,9 +335,13 @@ body {
   font-size: 14px;
 }
 
+body.ppi-high .kv-table {
+  font-size: 20px;
+}
+
 .kv-table td {
-  border-bottom: 1px solid #cccccc;
-  padding: 6px 4px;
+  border-bottom: 1px solid #aaaaaa;
+  padding: 7px 4px;
   vertical-align: top;
   word-break: break-word;
 }
@@ -113,84 +351,509 @@ body {
   font-weight: 700;
 }
 
-.status-banner {
-  border: 2px solid #000000;
-  padding: 10px 14px;
-  margin-bottom: 14px;
-  font-family: sans-serif;
-  font-size: 15px;
-  font-weight: 700;
-  background: #f0f0f0;
-}
-
 .probe-paging-box {
-  height: 150px;
+  height: 180px;
   overflow: hidden;
   border: 2px solid #000000;
-  padding: 10px;
-  margin: 10px 0;
-  background: #ffffff;
+  padding: 12px;
+  margin: 12px 0;
 }
 
 .probe-paging-inner {
-  font-size: 17px;
+  font-size: 18px;
   line-height: 1.5;
 }
 
-.book-row {
-  border: 2px solid #000000;
-  padding: 14px;
-  margin-bottom: 12px;
+body.ppi-high .probe-paging-inner {
+  font-size: 24px;
+}
+
+/* ==================== FULL-SCREEN BILINGUAL READER ==================== */
+.be-reader-root {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #ffffff;
+  color: #000000;
+  overflow: hidden;
+}
+
+.be-eink-flash-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #000000;
+  z-index: 9999;
+}
+
+.be-reader-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 58px;
+  border-bottom: 2px solid #000000;
+  background: #ffffff;
+  padding: 6px 12px;
+  z-index: 100;
+}
+
+body.ppi-high .be-reader-topbar {
+  height: 78px;
+  padding: 8px 16px;
+  border-bottom-width: 3px;
+}
+
+.be-topbar-table,
+.be-nav-table {
+  width: 100%;
+  height: 100%;
+  border-collapse: collapse;
+}
+
+.be-reader-chtitle {
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+body.ppi-high .be-reader-chtitle {
+  font-size: 22px;
+  max-width: 420px;
+}
+
+.be-reader-viewport {
+  position: fixed;
+  top: 58px;
+  left: 0;
+  right: 0;
+  bottom: 64px;
+  overflow: hidden;
   background: #ffffff;
 }
 
-.book-row-title {
-  font-size: 20px;
-  font-weight: 700;
-  margin: 0 0 4px 0;
+body.ppi-high .be-reader-viewport {
+  top: 78px;
+  bottom: 84px;
 }
 
-.book-row-meta {
-  font-family: sans-serif;
-  font-size: 14px;
-  color: #333333;
-  margin: 0 0 8px 0;
+.be-reader-viewport.has-audio-strip {
+  bottom: 118px;
 }
 
-.badge {
-  display: inline-block;
-  border: 1px solid #000000;
-  padding: 2px 7px;
-  margin-right: 6px;
-  font-family: sans-serif;
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
+body.ppi-high .be-reader-viewport.has-audio-strip {
+  bottom: 156px;
 }
 
-.code-block {
-  font-family: monospace;
-  font-size: 13px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  background: #f5f5f5;
-  border: 1px solid #000000;
-  padding: 10px;
-  margin-top: 8px;
+.be-reader-content {
+  padding-top: 16px;
+  padding-bottom: 120px;
+  word-wrap: break-word;
 }
 
-/* Preview reader container */
-.chapter-preview {
-  border: 2px solid #000000;
-  padding: 16px;
-  margin-top: 12px;
-  background: #ffffff;
+.be-reader-content p {
+  margin-top: 0;
+  margin-bottom: 0.7em;
 }
 
-.chapter-preview .trans {
+.be-reader-content img,
+.be-reader-content svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 12px auto;
+}
+
+.be-reader-content .bilingual-pair {
+  display: inline;
+}
+
+.be-reader-content .src {
+  display: inline;
+}
+
+.be-reader-content .trans {
   display: none;
 }
 
-.chapter-preview w {
+.be-reader-root.be-interlinear .be-reader-content .trans {
+  display: inline;
+  font-size: 0.88em;
+  color: #333333;
+  font-style: italic;
+  margin-left: 0.35em;
+  margin-right: 0.35em;
+}
+
+body.dark-mode .be-reader-root.be-interlinear .be-reader-content .trans {
+  color: #cccccc;
+}
+
+.be-reader-content w {
   cursor: pointer;
+}
+
+.be-reader-content .reading-active {
+  background: #dddddd;
+  border-bottom: 3px solid #000000;
+}
+
+body.dark-mode .be-reader-content .reading-active {
+  background: #333333;
+  border-bottom: 3px solid #ffffff;
+}
+
+.be-reader-content a[data-footnote],
+.be-reader-content a.footnote-ref {
+  text-decoration: none;
+  border-bottom: 2px dotted #000000;
+  font-weight: 700;
+  padding: 0 3px;
+}
+
+.be-loading-msg {
+  padding: 36px 24px;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 20px;
+  font-weight: 700;
+  text-align: center;
+}
+
+body.ppi-high .be-loading-msg {
+  font-size: 28px;
+}
+
+/* Bottom Bar & Audio Strip */
+.be-bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border-top: 2px solid #000000;
+  background: #ffffff;
+  padding: 6px 12px;
+  z-index: 100;
+}
+
+body.ppi-high .be-bottom-bar {
+  padding: 10px 18px;
+  border-top-width: 3px;
+}
+
+.be-audio-strip {
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #888888;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.be-audio-tag {
+  display: inline-block;
+  border: 2px solid #000000;
+  background: #000000;
+  color: #ffffff;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 8px;
+  margin-right: 6px;
+}
+
+body.ppi-high .be-audio-tag {
+  font-size: 18px;
+  padding: 5px 12px;
+}
+
+.be-audio-status {
+  display: inline-block;
+  margin-left: 10px;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 14px;
+}
+
+body.ppi-high .be-audio-status {
+  font-size: 20px;
+}
+
+.be-page-counter {
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+body.ppi-high .be-page-counter {
+  font-size: 24px;
+}
+
+.be-ch-sub {
+  font-weight: 400;
+}
+
+/* Translation & Footnote Popup Bottom Sheet */
+.be-popup-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.25);
+  z-index: 500;
+}
+
+.be-popup-card {
+  position: fixed;
+  left: 14px;
+  right: 14px;
+  bottom: 18px;
+  max-height: 62%;
+  overflow-y: auto;
+  border: 3px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  padding: 16px 18px;
+  z-index: 510;
+}
+
+body.ppi-high .be-popup-card {
+  left: 22px;
+  right: 22px;
+  bottom: 24px;
+  border-width: 4px;
+  padding: 22px 26px;
+}
+
+.be-popup-header {
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 2px solid #000000;
+  overflow: hidden;
+}
+
+.be-popup-label {
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+body.ppi-high .be-popup-label {
+  font-size: 26px;
+}
+
+.be-popup-badges {
+  float: right;
+}
+
+.be-popup-body {
+  font-size: 21px;
+  line-height: 1.5;
+  margin-bottom: 12px;
+}
+
+body.ppi-high .be-popup-body {
+  font-size: 30px;
+}
+
+.be-popup-body .be-hl-word {
+  font-weight: 700;
+  text-decoration: underline;
+  background: #e2e2e2;
+  padding: 0 3px;
+}
+
+body.dark-mode .be-popup-body .be-hl-word {
+  background: #444444;
+  color: #ffffff;
+}
+
+.be-popup-actions {
+  padding-top: 8px;
+  border-top: 1px solid #aaaaaa;
+}
+
+.be-popup-dict {
+  margin-top: 12px;
+  padding: 12px;
+  border: 2px solid #000000;
+  background: #f4f4f4;
+  font-size: 16px;
+}
+
+body.ppi-high .be-popup-dict {
+  font-size: 23px;
+  padding: 16px;
+}
+
+.be-popup-dict-title {
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.be-popup-examples {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #999999;
+}
+
+.be-popup-ex-item {
+  margin-bottom: 6px;
+}
+
+/* Modals (TOC & Settings) */
+.be-modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.35);
+  z-index: 600;
+}
+
+.be-modal-panel {
+  position: fixed;
+  top: 24px;
+  left: 20px;
+  right: 20px;
+  bottom: 24px;
+  border: 3px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  z-index: 610;
+  overflow: hidden;
+}
+
+body.ppi-high .be-modal-panel {
+  top: 32px;
+  left: 28px;
+  right: 28px;
+  bottom: 32px;
+  border-width: 4px;
+}
+
+.be-modal-header {
+  padding: 14px 18px;
+  border-bottom: 2px solid #000000;
+  overflow: hidden;
+}
+
+.be-modal-title {
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 40px;
+}
+
+body.ppi-high .be-modal-title {
+  font-size: 28px;
+  line-height: 56px;
+}
+
+.be-modal-header .eink-btn-sm {
+  float: right;
+}
+
+.be-modal-scroll {
+  position: absolute;
+  top: 72px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+}
+
+body.ppi-high .be-modal-scroll {
+  top: 90px;
+  padding: 18px 22px;
+}
+
+.be-toc-row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 14px 16px;
+  margin-bottom: 8px;
+  border: 2px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  font-family: Bookerly, Georgia, serif;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+body.ppi-high .be-toc-row {
+  padding: 18px 20px;
+  font-size: 25px;
+}
+
+.be-toc-row.active {
+  background: #000000;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.be-setting-block {
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #999999;
+}
+
+.be-setting-label {
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+body.ppi-high .be-setting-label {
+  font-size: 23px;
+}
+
+.be-empty-msg {
+  padding: 20px;
+  font-size: 18px;
+}
+
+/* Word History */
+.be-word-header {
+  overflow: hidden;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #888888;
+}
+
+.be-word-term {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+body.ppi-high .be-word-term {
+  font-size: 30px;
+}
+
+.be-word-lemma {
+  font-size: 16px;
+  font-style: italic;
+}
+
+.be-word-def {
+  margin-bottom: 6px;
+}
+
+.be-word-ctx {
+  margin-bottom: 4px;
+}
+
+.be-word-trans {
+  font-style: italic;
 }

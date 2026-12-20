@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const serverVersion = "0.1.0-alpha.1"
+const serverVersion = "0.2.0-mvp.1"
 
 type Server struct {
 	addr        string
@@ -87,9 +87,13 @@ func main() {
 	mux.HandleFunc("/api/probe/tone.wav", srv.handleProbeToneWAV)
 	mux.HandleFunc("/api/probe/audio-native", srv.handleProbeAudioNative)
 	mux.HandleFunc("/api/audio/status", srv.handleAudioStatus)
+	mux.HandleFunc("/api/audio/play", srv.handleAudioPlay)
+	mux.HandleFunc("/api/audio/stop", srv.handleAudioStop)
+	mux.HandleFunc("/api/dict/lookup", srv.handleDictionaryLookup)
 	mux.HandleFunc("/api/books", srv.handleBooksList)
 	mux.HandleFunc("/api/books/", srv.handleBookSubroutes)
 	mux.HandleFunc("/api/state/", srv.handleState)
+	mux.HandleFunc("/api/system/stop", srv.handleSystemStop)
 	mux.HandleFunc("/", srv.handleStatic)
 
 	log.Printf("[BE-Kindle] v%s listening on http://%s (books=%s, web=%s, data=%s)",
@@ -102,7 +106,7 @@ func main() {
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("[HTTP] %s %s (UA=%s)", r.Method, r.URL.RequestURI(), r.UserAgent())
+		log.Printf("[HTTP] %s %s", r.Method, r.URL.RequestURI())
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Range")
@@ -120,17 +124,28 @@ func (s *Server) handleClientError(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) handleSystemStop(w http.ResponseWriter, r *http.Request) {
+	s.audio.Stop()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopping": true})
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		os.Exit(0)
+	}()
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	_, gstErr := exec.LookPath("gst-launch-1.0")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"version":     serverVersion,
-		"goos":        runtime.GOOS,
-		"goarch":      runtime.GOARCH,
-		"booksDir":    s.booksDir,
-		"dataDir":     s.dataDir,
-		"reportFile":  s.reportFile,
-		"initialMode": s.initialMode,
-		"uptimeSec":   int64(time.Since(s.startedAt).Seconds()),
+		"ok":             true,
+		"version":        serverVersion,
+		"goos":           runtime.GOOS,
+		"goarch":         runtime.GOARCH,
+		"booksDir":       s.booksDir,
+		"dataDir":        s.dataDir,
+		"reportFile":     s.reportFile,
+		"initialMode":    s.initialMode,
+		"hasNativeAudio": gstErr == nil,
+		"uptimeSec":      int64(time.Since(s.startedAt).Seconds()),
 	})
 }
 
@@ -272,6 +287,9 @@ func (s *Server) handleBooksList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	if books == nil {
+		books = []BookSummary{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"booksDir": s.booksDir,
 		"books":    books,
@@ -279,7 +297,6 @@ func (s *Server) handleBooksList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBookSubroutes(w http.ResponseWriter, r *http.Request) {
-	// Routes under /api/books/{id}/...
 	rest := strings.TrimPrefix(r.URL.Path, "/api/books/")
 	parts := strings.SplitN(rest, "/", 3)
 	if len(parts) < 2 {
@@ -312,25 +329,32 @@ func (s *Server) handleBookSubroutes(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, m)
 
+	case "cover":
+		if book.CoverHref == "" {
+			http.NotFound(w, r)
+			return
+		}
+		data, ct, err := s.library.ReadEpubResource(book, book.CoverHref)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = w.Write(data)
+
 	case "chapter":
 		idx, err := strconv.Atoi(sub)
 		if err != nil || idx < 0 {
 			http.Error(w, "invalid chapter index", http.StatusBadRequest)
 			return
 		}
-		m, err := s.library.LoadManifest(book)
-		if err != nil || idx >= len(m.Spine) {
-			http.NotFound(w, r)
-			return
-		}
-		data, ct, err := s.library.ReadEpubResource(book, m.Spine[idx].Href)
+		payload, err := s.library.LoadChapter(book, idx)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("X-Chapter-Href", m.Spine[idx].Href)
-		_, _ = w.Write(data)
+		writeJSON(w, http.StatusOK, payload)
 
 	case "resource":
 		data, ct, err := s.library.ReadEpubResource(book, sub)
@@ -351,8 +375,33 @@ func (s *Server) handleBookSubroutes(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, res)
 
+	case "audiobook":
+		if sub == "sync" {
+			localPath, err := s.library.ExtractBundleFile(book, "audiobook/sync.json")
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			http.ServeFile(w, r, localPath)
+			return
+		}
+		http.NotFound(w, r)
+
+	case "tts":
+		if sub == "manifest" {
+			localPath, err := s.library.ExtractBundleFile(book, "audio/manifest.json")
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			http.ServeFile(w, r, localPath)
+			return
+		}
+		http.NotFound(w, r)
+
 	case "bundle":
-		// Supports HTTP 206 Byte-Ranges automatically via http.ServeFile (ideal for audiobook tracks & TTS mp3s)
 		localPath, err := s.library.ExtractBundleFile(book, sub)
 		if err != nil {
 			http.NotFound(w, r)
@@ -420,7 +469,6 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SPA fallback to index.html
 	indexPath := filepath.Join(s.webDir, "index.html")
 	if _, err := os.Stat(indexPath); err == nil {
 		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")

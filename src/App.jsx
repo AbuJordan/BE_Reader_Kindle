@@ -1,17 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import ProbeView from './components/ProbeView';
+import Library from './components/Library';
+import Reader from './components/Reader';
+import WordHistory from './components/WordHistory';
+import { getDefaultReaderSettings } from './reader/constants';
 import {
   configureKindleChrome,
   exitKindleApp,
   isKindleMesquite,
   fetchHealth,
   fetchBooks,
-  fetchBookManifest,
-  fetchChapterHtml,
-  queryWordAlign,
+  loadState,
+  saveState,
 } from './services/KindleBridge';
 
-function getInitialMode() {
+function getInitialTab() {
   try {
     if (typeof location !== 'undefined' && location.search && location.search.indexOf('probe=1') !== -1) {
       return 'probe';
@@ -20,16 +23,25 @@ function getInitialMode() {
   return 'library';
 }
 
-function formatBytes(bytes) {
-  if (!bytes) return '0 B';
-  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+function applyDisplayClasses(darkMode) {
+  if (typeof document === 'undefined' || !document.body) return;
+  var w = typeof window !== 'undefined' ? window.innerWidth : 800;
+  var classes = [];
+  if (w >= 1600) {
+    classes.push('ppi-scribe', 'ppi-high');
+  } else if (w >= 960) {
+    classes.push('ppi-high');
+  }
+  if (darkMode) {
+    classes.push('dark-mode');
+  }
+  document.body.className = classes.join(' ');
 }
 
 export default function App() {
-  var _mode = useState(getInitialMode);
-  var mode = _mode[0];
-  var setMode = _mode[1];
+  var _tab = useState(getInitialTab);
+  var activeTab = _tab[0];
+  var setActiveTab = _tab[1];
 
   var _books = useState([]);
   var books = _books[0];
@@ -51,21 +63,30 @@ export default function App() {
   var activeBook = _activeBook[0];
   var setActiveBook = _activeBook[1];
 
-  var _chapterHtml = useState('');
-  var chapterHtml = _chapterHtml[0];
-  var setChapterHtml = _chapterHtml[1];
+  var _settings = useState(getDefaultReaderSettings);
+  var settings = _settings[0];
+  var setSettings = _settings[1];
 
-  var _popup = useState(null);
-  var popup = _popup[0];
-  var setPopup = _popup[1];
+  var _progressMap = useState({});
+  var progressMap = _progressMap[0];
+  var setProgressMap = _progressMap[1];
+
+  var _words = useState([]);
+  var wordHistory = _words[0];
+  var setWordHistory = _words[1];
 
   function loadLibrary() {
     setLoading(true);
     setError('');
-    fetchBooks()
-      .then(function (res) {
-        setBooks((res && res.books) || []);
-        setBooksDir((res && res.booksDir) || '');
+    Promise.all([
+      fetchBooks(),
+      loadState('progress').catch(function () { return {}; }),
+    ])
+      .then(function (results) {
+        var res = results[0] || {};
+        setBooks(res.books || []);
+        setBooksDir(res.booksDir || '');
+        setProgressMap(results[1] || {});
         setLoading(false);
       })
       .catch(function (err) {
@@ -74,208 +95,171 @@ export default function App() {
       });
   }
 
+  // Boot: detect probe mode + restore persisted settings & word history
   useEffect(function () {
+    applyDisplayClasses(settings.darkMode);
+
     fetchHealth()
       .then(function (h) {
         if (h && h.initialMode === 'probe') {
-          setMode('probe');
+          setActiveTab('probe');
+        }
+      })
+      .catch(function () {});
+
+    loadState('settings')
+      .then(function (saved) {
+        if (saved && typeof saved === 'object' && Object.keys(saved).length > 0) {
+          var merged = getDefaultReaderSettings();
+          for (var k in saved) {
+            if (Object.prototype.hasOwnProperty.call(saved, k)) {
+              merged[k] = saved[k];
+            }
+          }
+          setSettings(merged);
+          applyDisplayClasses(merged.darkMode);
+        }
+      })
+      .catch(function () {});
+
+    loadState('word-history')
+      .then(function (saved) {
+        if (saved && Array.isArray(saved.items)) {
+          setWordHistory(saved.items);
         }
       })
       .catch(function () {});
   }, []);
 
   useEffect(function () {
-    configureKindleChrome(mode === 'probe' ? 'Capability Probe' : 'Library');
-    if (mode === 'library') {
+    applyDisplayClasses(settings.darkMode);
+  }, [settings.darkMode]);
+
+  useEffect(function () {
+    if (activeBook) return;
+    configureKindleChrome(activeTab === 'probe' ? 'Capability Probe' : (activeTab === 'words' ? 'Words' : 'Library'));
+    if (activeTab === 'library') {
       loadLibrary();
     }
-  }, [mode]);
+  }, [activeTab, activeBook]);
 
-  function openBookPreview(book) {
-    setLoading(true);
-    setError('');
-    setPopup(null);
-    fetchBookManifest(book.id)
-      .then(function (manifest) {
-        setActiveBook(manifest);
-        return fetchChapterHtml(book.id, 0);
-      })
-      .then(function (html) {
-        setChapterHtml(html || '');
-        setLoading(false);
-      })
-      .catch(function (err) {
-        setError(String(err));
-        setLoading(false);
-      });
+  function handleUpdateSetting(key, val) {
+    setSettings(function (prev) {
+      var next = {};
+      for (var k in prev) next[k] = prev[k];
+      next[key] = val;
+      saveState('settings', next).catch(function () {});
+      return next;
+    });
   }
 
-  function handlePreviewClick(e) {
-    var target = e.target;
-    if (!target || !activeBook) return;
-
-    // Walk up to find <w> or span.src
-    var wordEl = null;
-    var srcEl = null;
-    var cur = target;
-    while (cur && cur !== e.currentTarget) {
-      var tag = cur.tagName ? cur.tagName.toLowerCase() : '';
-      if (!wordEl && tag === 'w') {
-        wordEl = cur;
+  function handleToggleSaveWord(item) {
+    setWordHistory(function (prev) {
+      var existsIdx = -1;
+      for (var i = 0; i < prev.length; i++) {
+        if (prev[i].id === item.id) {
+          existsIdx = i;
+          break;
+        }
       }
-      if (!srcEl && cur.className && String(cur.className).indexOf('src') !== -1 && cur.id && cur.id.indexOf('src_') === 0) {
-        srcEl = cur;
-        break;
+      var next;
+      if (existsIdx !== -1) {
+        next = prev.slice(0, existsIdx).concat(prev.slice(existsIdx + 1));
+      } else {
+        next = [item].concat(prev);
       }
-      cur = cur.parentNode;
-    }
-
-    if (!srcEl) return;
-    var trgId = 'trg_' + srcEl.id.slice(4);
-    var trgEl = document.getElementById(trgId);
-    var transText = trgEl ? (trgEl.textContent || '') : '(No inline translation found)';
-    var wordId = wordEl ? wordEl.id : '';
-    var wordText = wordEl ? (wordEl.textContent || '') : '';
-
-    setPopup({
-      source: srcEl.textContent || '',
-      translation: transText,
-      wordText: wordText,
-      wordId: wordId,
-      alignedIds: [],
+      saveState('word-history', { items: next }).catch(function () {});
+      return next;
     });
+  }
 
-    if (wordId) {
-      queryWordAlign(activeBook.id, wordId)
-        .then(function (res) {
-          setPopup(function (prev) {
-            if (!prev || prev.wordId !== wordId) return prev;
-            return {
-              source: prev.source,
-              translation: prev.translation,
-              wordText: prev.wordText,
-              wordId: prev.wordId,
-              alignedIds: (res && res.matches) || [],
-            };
-          });
-        })
-        .catch(function () {});
-    }
+  function handleRemoveWord(itemId) {
+    setWordHistory(function (prev) {
+      var next = [];
+      for (var i = 0; i < prev.length; i++) {
+        if (prev[i].id !== itemId) next.push(prev[i]);
+      }
+      saveState('word-history', { items: next }).catch(function () {});
+      return next;
+    });
+  }
+
+  // Full-screen Reader View when a book is open
+  if (activeBook) {
+    return (
+      <Reader
+        book={activeBook}
+        settings={settings}
+        onUpdateSetting={handleUpdateSetting}
+        wordHistory={wordHistory}
+        onSaveWordItem={handleToggleSaveWord}
+        onBackToLibrary={function () {
+          setActiveBook(null);
+          setActiveTab('library');
+        }}
+        onOpenWordHistory={function () {
+          setActiveBook(null);
+          setActiveTab('words');
+        }}
+      />
+    );
   }
 
   return (
     <div className="app-shell">
       <div className="top-bar">
         <div className="top-bar-title">
-          Bilingual Edition Reader — Kindle v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.0'}
+          Bilingual Edition Reader — Kindle v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.0'}
         </div>
         <div className="top-bar-nav">
           <button
             type="button"
-            className={'eink-btn' + (mode === 'library' ? ' active' : '')}
-            onClick={function () {
-              setActiveBook(null);
-              setMode('library');
-            }}
+            className={'eink-btn' + (activeTab === 'library' ? ' active' : '')}
+            onClick={function () { setActiveTab('library'); }}
           >
             Library
           </button>
           <button
             type="button"
-            className={'eink-btn' + (mode === 'probe' ? ' active' : '')}
-            onClick={function () { setMode('probe'); }}
+            className={'eink-btn' + (activeTab === 'words' ? ' active' : '')}
+            onClick={function () { setActiveTab('words'); }}
           >
-            Capability Probe
+            Words ({wordHistory.length})
+          </button>
+          <button
+            type="button"
+            className={'eink-btn' + (activeTab === 'probe' ? ' active' : '')}
+            onClick={function () { setActiveTab('probe'); }}
+          >
+            Probe
           </button>
           {isKindleMesquite() && (
-            <button type="button" className="eink-btn" onClick={exitKindleApp}>
-              Exit to Kindle
+            <button
+              type="button"
+              className="eink-btn"
+              onClick={function () { exitKindleApp(true); }}
+            >
+              Exit
             </button>
           )}
         </div>
       </div>
 
       <div className="main-content">
-        {mode === 'probe' ? (
+        {activeTab === 'probe' ? (
           <ProbeView />
-        ) : activeBook ? (
-          <div>
-            <button
-              type="button"
-              className="eink-btn"
-              onClick={function () {
-                setActiveBook(null);
-                setChapterHtml('');
-                setPopup(null);
-              }}
-            >
-              Back to Library
-            </button>
-            <div className="status-banner">
-              {activeBook.title} — Chapter 1 of {activeBook.spine ? activeBook.spine.length : 0} (Phase 1 Stream Preview)
-            </div>
-            {popup && (
-              <div className="card">
-                <div className="card-title">
-                  Translation Popup {popup.wordText ? '— "' + popup.wordText + '"' : ''}
-                </div>
-                <div>{popup.translation}</div>
-                {popup.alignedIds && popup.alignedIds.length > 0 && (
-                  <div className="code-block">Aligned target tokens: {popup.alignedIds.join(', ')}</div>
-                )}
-              </div>
-            )}
-            <div
-              className="chapter-preview"
-              onClick={handlePreviewClick}
-              dangerouslySetInnerHTML={{ __html: chapterHtml }}
-            />
-          </div>
+        ) : activeTab === 'words' ? (
+          <WordHistory items={wordHistory} onRemoveItem={handleRemoveWord} />
         ) : (
-          <div>
-            <div className="status-banner">
-              Books folder: {booksDir || '(connecting...)'}
-            </div>
-            <button type="button" className="eink-btn" onClick={loadLibrary} disabled={loading}>
-              {loading ? 'Scanning...' : 'Refresh Books'}
-            </button>
-            {error && <div className="code-block">{error}</div>}
-            {!loading && books.length === 0 && (
-              <div className="card">
-                <div className="card-title">No Books Found Yet</div>
-                <p>
-                  Copy any <code>.be</code> or <code>.epub</code> book into{' '}
-                  <code>{booksDir || '/mnt/us/documents/BilingualEditions'}</code> over USB, then tap{' '}
-                  <strong>Refresh Books</strong>.
-                </p>
-              </div>
-            )}
-            {books.map(function (book) {
-              return (
-                <div key={book.id} className="book-row">
-                  <div className="book-row-title">{book.title}</div>
-                  <div className="book-row-meta">
-                    {book.author ? book.author + ' — ' : ''}
-                    {formatBytes(book.sizeBytes)}
-                  </div>
-                  <div style={{ marginBottom: '10px' }}>
-                    <span className="badge">{book.format}</span>
-                    {book.language && <span className="badge">{book.language}</span>}
-                    {book.hasWordMappings && <span className="badge">Word DB</span>}
-                    {book.hasAudiobook && <span className="badge">Audiobook</span>}
-                    {book.hasTtsCache && <span className="badge">TTS Cache</span>}
-                  </div>
-                  <button
-                    type="button"
-                    className="eink-btn primary"
-                    onClick={function () { openBookPreview(book); }}
-                  >
-                    Open Preview
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+          <Library
+            books={books}
+            booksDir={booksDir}
+            progressMap={progressMap}
+            loading={loading}
+            error={error}
+            onRefresh={loadLibrary}
+            onOpenBook={function (b) { setActiveBook(b); }}
+          />
         )}
       </div>
     </div>

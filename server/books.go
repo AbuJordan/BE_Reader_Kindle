@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -27,12 +28,15 @@ type BookSummary struct {
 	Title           string   `json:"title"`
 	Author          string   `json:"author"`
 	Language        string   `json:"language"`
+	TargetLanguage  string   `json:"targetLanguage,omitempty"`
+	TranslationType string   `json:"translationType,omitempty"` // "human" | "machine"
 	ChapterCount    int      `json:"chapterCount"`
 	HasWordMappings bool     `json:"hasWordMappings"`
 	SplitMappings   bool     `json:"splitMappings"`
 	HasAudiobook    bool     `json:"hasAudiobook"`
 	HasTtsCache     bool     `json:"hasTtsCache"`
-	CoverHref       string   `json:"coverHref,omitempty"`
+	HasCover        bool     `json:"hasCover"`
+	CoverHref       string   `json:"-"`
 	MappingFiles    []string `json:"-"`
 	EpubInnerPath   string   `json:"-"`
 }
@@ -44,10 +48,29 @@ type SpineItem struct {
 	Title string `json:"title"`
 }
 
+type TocItem struct {
+	Title      string `json:"title"`
+	Href       string `json:"href"`
+	SpineIndex int    `json:"spineIndex"`
+	Level      int    `json:"level"`
+}
+
 type BookManifest struct {
 	BookSummary
 	OpfDir string      `json:"opfDir"`
 	Spine  []SpineItem `json:"spine"`
+	Toc    []TocItem   `json:"toc"`
+}
+
+type ChapterPayload struct {
+	Index           int    `json:"index"`
+	TotalChapters   int    `json:"totalChapters"`
+	Href            string `json:"href"`
+	Title           string `json:"title"`
+	SourceLang      string `json:"sourceLang"`
+	TargetLang      string `json:"targetLang"`
+	IsRtl           bool   `json:"isRtl"`
+	BodyHTML        string `json:"bodyHtml"`
 }
 
 type BookLibrary struct {
@@ -97,7 +120,6 @@ func (l *BookLibrary) Scan() ([]BookSummary, error) {
 		fullPath := filepath.Join(l.booksDir, name)
 		summary, err := inspectBookArchive(fullPath, info)
 		if err != nil {
-			// Still list unreadable files gracefully with filename as title
 			summary = BookSummary{
 				ID:        stableBookID(name),
 				FileName:  name,
@@ -137,8 +159,6 @@ func (l *BookLibrary) Get(id string) (*BookSummary, bool) {
 	return b, ok
 }
 
-// openEpubReader returns a *zip.Reader for the EPUB (either directly or extracted from inside a .be bundle)
-// plus a cleanup closer. For .be bundles, the inner .epub is cached in tmpDir so chapters stream with minimal RAM.
 func (l *BookLibrary) openEpubReader(book *BookSummary) (*zip.ReadCloser, error) {
 	if book.Format == "epub" || book.EpubInnerPath == "" {
 		return zip.OpenReader(book.FilePath)
@@ -225,12 +245,9 @@ func inspectBookArchive(fullPath string, info os.FileInfo) (BookSummary, error) 
 				s.HasTtsCache = true
 			}
 		}
-		// Inspect inner EPUB metadata by reading its central directory in memory only if small (< 20MB)
-		// or skip heavy reads during directory listing — wait: .epub inside .be is typically stored or deflated.
-		// To stay under strict 512MB Kindle RAM, read OPF metadata only if inner epub <= 12MB, otherwise defer to manifest open.
 		if s.EpubInnerPath != "" {
 			for _, f := range zr.File {
-				if f.Name == s.EpubInnerPath && f.UncompressedSize64 <= 12*1024*1024 {
+				if f.Name == s.EpubInnerPath && f.UncompressedSize64 <= 25*1024*1024 {
 					rc, err := f.Open()
 					if err == nil {
 						data, readErr := io.ReadAll(rc)
@@ -263,6 +280,10 @@ type opfPackage struct {
 		Titles    []string `xml:"title"`
 		Creators  []string `xml:"creator"`
 		Languages []string `xml:"language"`
+		Metas     []struct {
+			Name    string `xml:"name,attr"`
+			Content string `xml:"content,attr"`
+		} `xml:"meta"`
 	} `xml:"metadata"`
 	Manifest struct {
 		Items []struct {
@@ -273,10 +294,27 @@ type opfPackage struct {
 		} `xml:"item"`
 	} `xml:"manifest"`
 	Spine struct {
+		Toc      string `xml:"toc,attr"`
 		Itemrefs []struct {
 			IDRef string `xml:"idref,attr"`
 		} `xml:"itemref"`
 	} `xml:"spine"`
+}
+
+type ncxDoc struct {
+	NavMap struct {
+		NavPoints []ncxNavPoint `xml:"navPoint"`
+	} `xml:"navMap"`
+}
+
+type ncxNavPoint struct {
+	NavLabel struct {
+		Text string `xml:"text"`
+	} `xml:"navLabel"`
+	Content struct {
+		Src string `xml:"src,attr"`
+	} `xml:"content"`
+	Children []ncxNavPoint `xml:"navPoint"`
 }
 
 func readZipFileBytes(files []*zip.File, target string) ([]byte, error) {
@@ -295,33 +333,41 @@ func readZipFileBytes(files []*zip.File, target string) ([]byte, error) {
 	return nil, os.ErrNotExist
 }
 
-func parseOpfFromZip(files []*zip.File) (opfPackage, string, error) {
+func parseOpfFromZip(files []*zip.File) (opfPackage, string, []byte, error) {
 	var pkg opfPackage
 	contBytes, err := readZipFileBytes(files, "META-INF/container.xml")
 	if err != nil {
-		return pkg, "", err
+		return pkg, "", nil, err
 	}
 	var cont containerXML
 	if err := xml.Unmarshal(contBytes, &cont); err != nil || len(cont.Rootfiles) == 0 {
-		return pkg, "", fmt.Errorf("invalid container.xml")
+		return pkg, "", nil, fmt.Errorf("invalid container.xml")
 	}
 	opfPath := cont.Rootfiles[0].FullPath
 	opfBytes, err := readZipFileBytes(files, opfPath)
 	if err != nil {
-		return pkg, "", err
+		return pkg, "", nil, err
 	}
 	if err := xml.Unmarshal(opfBytes, &pkg); err != nil {
-		return pkg, "", err
+		return pkg, "", opfBytes, err
 	}
 	opfDir := path.Dir(opfPath)
 	if opfDir == "." {
 		opfDir = ""
 	}
-	return pkg, opfDir, nil
+	return pkg, opfDir, opfBytes, nil
+}
+
+func joinOpfHref(opfDir, href string) string {
+	href = strings.TrimSpace(href)
+	if opfDir == "" {
+		return strings.TrimPrefix(path.Clean("/"+href), "/")
+	}
+	return strings.TrimPrefix(path.Clean("/"+path.Join(opfDir, href)), "/")
 }
 
 func fillOpfSummary(files []*zip.File, s *BookSummary) {
-	pkg, opfDir, err := parseOpfFromZip(files)
+	pkg, opfDir, opfBytes, err := parseOpfFromZip(files)
 	if err != nil {
 		return
 	}
@@ -334,17 +380,108 @@ func fillOpfSummary(files []*zip.File, s *BookSummary) {
 	if len(pkg.Metadata.Languages) > 0 {
 		s.Language = strings.TrimSpace(pkg.Metadata.Languages[0])
 	}
+	if bytes.Contains(bytes.ToLower(opfBytes), []byte("machine-translation")) {
+		s.TranslationType = "machine"
+	} else {
+		s.TranslationType = "human"
+	}
 	s.ChapterCount = len(pkg.Spine.Itemrefs)
+
+	coverMetaID := ""
+	for _, m := range pkg.Metadata.Metas {
+		if strings.EqualFold(m.Name, "cover") && m.Content != "" {
+			coverMetaID = m.Content
+		}
+	}
+
 	for _, item := range pkg.Manifest.Items {
-		if strings.Contains(item.Properties, "cover-image") || strings.Contains(strings.ToLower(item.ID), "cover") && strings.HasPrefix(item.MediaType, "image/") {
-			if opfDir != "" {
-				s.CoverHref = path.Join(opfDir, item.Href)
-			} else {
-				s.CoverHref = item.Href
-			}
+		isImg := strings.HasPrefix(item.MediaType, "image/")
+		if !isImg {
+			continue
+		}
+		if strings.Contains(item.Properties, "cover-image") ||
+			(coverMetaID != "" && item.ID == coverMetaID) ||
+			strings.Contains(strings.ToLower(item.ID), "cover") {
+			s.CoverHref = joinOpfHref(opfDir, item.Href)
+			s.HasCover = true
 			break
 		}
 	}
+}
+
+func normalizeHrefNoFrag(href string) string {
+	base := strings.SplitN(href, "#", 2)[0]
+	base = strings.SplitN(base, "?", 2)[0]
+	return strings.ToLower(strings.TrimPrefix(path.Clean("/"+base), "/"))
+}
+
+func flattenNcxPoints(points []ncxNavPoint, ncxDir string, spineByPath map[string]int, level int, out *[]TocItem) {
+	for _, pt := range points {
+		title := strings.TrimSpace(pt.NavLabel.Text)
+		src := strings.TrimSpace(pt.Content.Src)
+		if title != "" && src != "" {
+			full := joinOpfHref(ncxDir, src)
+			idx, ok := spineByPath[normalizeHrefNoFrag(full)]
+			if !ok {
+				// Fallback match by basename
+				base := strings.ToLower(path.Base(strings.SplitN(full, "#", 2)[0]))
+				for spPath, spIdx := range spineByPath {
+					if strings.ToLower(path.Base(spPath)) == base {
+						idx = spIdx
+						ok = true
+						break
+					}
+				}
+			}
+			if ok {
+				*out = append(*out, TocItem{
+					Title:      title,
+					Href:       full,
+					SpineIndex: idx,
+					Level:      level,
+				})
+			}
+		}
+		if len(pt.Children) > 0 {
+			flattenNcxPoints(pt.Children, ncxDir, spineByPath, level+1, out)
+		}
+	}
+}
+
+var navAnchorRe = regexp.MustCompile(`(?is)<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>`)
+var stripTagRe = regexp.MustCompile(`(?s)<[^>]+>`)
+
+func parseNavHtmlToc(navBytes []byte, navDir string, spineByPath map[string]int) []TocItem {
+	var out []TocItem
+	matches := navAnchorRe.FindAllSubmatch(navBytes, -1)
+	for _, m := range matches {
+		href := strings.TrimSpace(string(m[1]))
+		title := strings.TrimSpace(stripTagRe.ReplaceAllString(string(m[2]), ""))
+		if href == "" || title == "" {
+			continue
+		}
+		full := joinOpfHref(navDir, href)
+		idx, ok := spineByPath[normalizeHrefNoFrag(full)]
+		if !ok {
+			base := strings.ToLower(path.Base(strings.SplitN(full, "#", 2)[0]))
+			for spPath, spIdx := range spineByPath {
+				if strings.ToLower(path.Base(spPath)) == base {
+					idx = spIdx
+					ok = true
+					break
+				}
+			}
+		}
+		if ok {
+			out = append(out, TocItem{
+				Title:      title,
+				Href:       full,
+				SpineIndex: idx,
+				Level:      0,
+			})
+		}
+	}
+	return out
 }
 
 func (l *BookLibrary) LoadManifest(book *BookSummary) (*BookManifest, error) {
@@ -354,32 +491,80 @@ func (l *BookLibrary) LoadManifest(book *BookSummary) (*BookManifest, error) {
 	}
 	defer zr.Close()
 
-	pkg, opfDir, err := parseOpfFromZip(zr.File)
+	pkg, opfDir, _, err := parseOpfFromZip(zr.File)
 	if err != nil {
 		return nil, err
 	}
 
 	itemByID := make(map[string]string, len(pkg.Manifest.Items))
+	var ncxHref, navHref string
 	for _, it := range pkg.Manifest.Items {
-		href := it.Href
-		if opfDir != "" {
-			href = path.Join(opfDir, href)
-		}
+		href := joinOpfHref(opfDir, it.Href)
 		itemByID[it.ID] = href
+		if strings.Contains(it.Properties, "nav") {
+			navHref = href
+		}
+		if it.MediaType == "application/x-dtbncx+xml" || (pkg.Spine.Toc != "" && it.ID == pkg.Spine.Toc) {
+			ncxHref = href
+		}
 	}
 
 	spine := make([]SpineItem, 0, len(pkg.Spine.Itemrefs))
-	for idx, ref := range pkg.Spine.Itemrefs {
+	spineByPath := make(map[string]int, len(pkg.Spine.Itemrefs))
+	for _, ref := range pkg.Spine.Itemrefs {
 		href := itemByID[ref.IDRef]
 		if href == "" {
 			continue
 		}
+		idx := len(spine)
+		spineByPath[normalizeHrefNoFrag(href)] = idx
 		spine = append(spine, SpineItem{
 			Index: idx,
 			ID:    ref.IDRef,
 			Href:  href,
-			Title: fmt.Sprintf("Chapter %d", idx+1),
+			Title: fmt.Sprintf("Section %d", idx+1),
 		})
+	}
+
+	// Parse TOC from NCX first, then EPUB 3 nav fallback
+	var toc []TocItem
+	if ncxHref != "" {
+		if ncxBytes, err := readZipFileBytes(zr.File, ncxHref); err == nil {
+			var doc ncxDoc
+			if xml.Unmarshal(ncxBytes, &doc) == nil {
+				ncxDir := path.Dir(ncxHref)
+				if ncxDir == "." {
+					ncxDir = ""
+				}
+				flattenNcxPoints(doc.NavMap.NavPoints, ncxDir, spineByPath, 0, &toc)
+			}
+		}
+	}
+	if len(toc) == 0 && navHref != "" {
+		if navBytes, err := readZipFileBytes(zr.File, navHref); err == nil {
+			navDir := path.Dir(navHref)
+			if navDir == "." {
+				navDir = ""
+			}
+			toc = parseNavHtmlToc(navBytes, navDir, spineByPath)
+		}
+	}
+
+	// Propagate TOC labels onto matching spine items
+	for _, ti := range toc {
+		if ti.SpineIndex >= 0 && ti.SpineIndex < len(spine) && strings.HasPrefix(spine[ti.SpineIndex].Title, "Section ") {
+			spine[ti.SpineIndex].Title = ti.Title
+		}
+	}
+	if len(toc) == 0 {
+		for _, sp := range spine {
+			toc = append(toc, TocItem{
+				Title:      sp.Title,
+				Href:       sp.Href,
+				SpineIndex: sp.Index,
+				Level:      0,
+			})
+		}
 	}
 
 	summaryCopy := *book
@@ -388,6 +573,120 @@ func (l *BookLibrary) LoadManifest(book *BookSummary) (*BookManifest, error) {
 		BookSummary: summaryCopy,
 		OpfDir:      opfDir,
 		Spine:       spine,
+		Toc:         toc,
+	}, nil
+}
+
+var (
+	bodyExtractRe  = regexp.MustCompile(`(?is)<body\b[^>]*>(.*)</body>`)
+	scriptStripRe  = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
+	styleStripRe   = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
+	imgSrcRe       = regexp.MustCompile(`(?i)(\bsrc\s*=\s*)(["'])([^"']+)(["'])`)
+	svgHrefRe      = regexp.MustCompile(`(?i)(\b(?:xlink:)?href\s*=\s*)(["'])([^"']+\.(?:png|jpe?g|gif|svg|webp))(["'])`)
+	srcLangAttrRe  = regexp.MustCompile(`(?i)<span\b[^>]*class=["'][^"']*\bsrc\b[^"']*["'][^>]*\blang=["']([^"']+)["']`)
+	srcLangAttrRe2 = regexp.MustCompile(`(?i)<span\b[^>]*\blang=["']([^"']+)["'][^>]*class=["'][^"']*\bsrc\b[^"']*["']`)
+	trgLangAttrRe  = regexp.MustCompile(`(?i)<span\b[^>]*class=["'][^"']*\btrans\b[^"']*["'][^>]*\blang=["']([^"']+)["']`)
+	trgLangAttrRe2 = regexp.MustCompile(`(?i)<span\b[^>]*\blang=["']([^"']+)["'][^>]*class=["'][^"']*\btrans\b[^"']*["']`)
+	arabicCharRe   = regexp.MustCompile(`[\x{0590}-\x{05FF}\x{0600}-\x{06FF}]`)
+)
+
+func isRtlLang(lang string) bool {
+	l := strings.ToLower(strings.TrimSpace(lang))
+	if len(l) >= 2 {
+		l = l[:2]
+	}
+	switch l {
+	case "ar", "he", "fa", "ur", "ug", "ps", "yi", "sd":
+		return true
+	}
+	return false
+}
+
+func detectLangAttr(html string, re1, re2 *regexp.Regexp) string {
+	if m := re1.FindStringSubmatch(html); len(m) == 2 {
+		return strings.ToLower(strings.TrimSpace(m[1]))
+	}
+	if m := re2.FindStringSubmatch(html); len(m) == 2 {
+		return strings.ToLower(strings.TrimSpace(m[1]))
+	}
+	return ""
+}
+
+func rewriteRelativeResources(bodyHTML, bookID, chapterHref string) string {
+	chapterDir := path.Dir(chapterHref)
+	if chapterDir == "." {
+		chapterDir = ""
+	}
+	prefix := "/api/books/" + bookID + "/resource/"
+
+	rewrite := func(re *regexp.Regexp, in string) string {
+		return re.ReplaceAllStringFunc(in, func(match string) string {
+			sub := re.FindStringSubmatch(match)
+			if len(sub) < 5 {
+				return match
+			}
+			attr, q1, val, q2 := sub[1], sub[2], strings.TrimSpace(sub[3]), sub[4]
+			low := strings.ToLower(val)
+			if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") ||
+				strings.HasPrefix(low, "data:") || strings.HasPrefix(low, "/") || strings.HasPrefix(low, "#") {
+				return match
+			}
+			resolved := joinOpfHref(chapterDir, val)
+			return attr + q1 + prefix + resolved + q2
+		})
+	}
+
+	out := rewrite(imgSrcRe, bodyHTML)
+	out = rewrite(svgHrefRe, out)
+	return out
+}
+
+func (l *BookLibrary) LoadChapter(book *BookSummary, chapterIdx int) (*ChapterPayload, error) {
+	manifest, err := l.LoadManifest(book)
+	if err != nil {
+		return nil, err
+	}
+	if chapterIdx < 0 || chapterIdx >= len(manifest.Spine) {
+		return nil, os.ErrNotExist
+	}
+	sp := manifest.Spine[chapterIdx]
+	rawBytes, _, err := l.ReadEpubResource(book, sp.Href)
+	if err != nil {
+		return nil, err
+	}
+
+	rawHTML := string(rawBytes)
+	bodyHTML := rawHTML
+	if m := bodyExtractRe.FindStringSubmatch(rawHTML); len(m) == 2 {
+		bodyHTML = m[1]
+	}
+	bodyHTML = scriptStripRe.ReplaceAllString(bodyHTML, "")
+	bodyHTML = styleStripRe.ReplaceAllString(bodyHTML, "")
+	bodyHTML = rewriteRelativeResources(bodyHTML, book.ID, sp.Href)
+
+	srcLang := detectLangAttr(bodyHTML, srcLangAttrRe, srcLangAttrRe2)
+	if srcLang == "" {
+		srcLang = strings.ToLower(strings.TrimSpace(manifest.Language))
+	}
+	trgLang := detectLangAttr(bodyHTML, trgLangAttrRe, trgLangAttrRe2)
+	if trgLang == "" {
+		trgLang = "en"
+	}
+	rtl := isRtlLang(srcLang)
+	if !rtl && srcLang == "" && arabicCharRe.MatchString(bodyHTML) {
+		rtl = true
+		srcLang = "ar"
+	}
+
+	return &ChapterPayload{
+		Index:         chapterIdx,
+		TotalChapters: len(manifest.Spine),
+		Href:          sp.Href,
+		Title:         sp.Title,
+		SourceLang:    srcLang,
+		TargetLang:    trgLang,
+		IsRtl:         rtl,
+		BodyHTML:      bodyHTML,
 	}, nil
 }
 
@@ -416,6 +715,10 @@ func (l *BookLibrary) ReadEpubResource(book *BookSummary, resourcePath string) (
 		ct = "image/jpeg"
 	case ".png":
 		ct = "image/png"
+	case ".gif":
+		ct = "image/gif"
+	case ".webp":
+		ct = "image/webp"
 	case ".woff2":
 		ct = "font/woff2"
 	case ".woff":
@@ -429,8 +732,6 @@ func (l *BookLibrary) ReadEpubResource(book *BookSummary, resourcePath string) (
 	return data, ct, nil
 }
 
-// ReadBundleFile extracts a companion file (like audiobook/sync.json or audiobook/track_000.m4a)
-// into tmpDir on demand and returns the file path so http.ServeFile can support HTTP 206 Byte-Ranges with zero RAM bloat.
 func (l *BookLibrary) ExtractBundleFile(book *BookSummary, innerPath string) (string, error) {
 	cleanInner := strings.TrimPrefix(path.Clean("/"+innerPath), "/")
 	cachePath := filepath.Join(l.tmpDir, "books", book.ID, "bundle", filepath.FromSlash(cleanInner))

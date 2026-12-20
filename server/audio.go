@@ -16,7 +16,6 @@ import (
 	"time"
 )
 
-// generateTestToneWAV builds a valid 16-bit mono 22050Hz PCM WAV sine wave in memory.
 func generateTestToneWAV(freqHz float64, durationSec float64) []byte {
 	const sampleRate = 22050
 	const numChannels = 1
@@ -26,26 +25,22 @@ func generateTestToneWAV(freqHz float64, durationSec float64) []byte {
 	dataSize := numSamples * numChannels * (bitsPerSample / 8)
 	buf := bytes.NewBuffer(make([]byte, 0, 44+dataSize))
 
-	// RIFF header
 	buf.WriteString("RIFF")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataSize))
 	buf.WriteString("WAVE")
 
-	// fmt subchunk
 	buf.WriteString("fmt ")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
-	_ = binary.Write(buf, binary.LittleEndian, uint16(1)) // PCM
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(numChannels))
 	_ = binary.Write(buf, binary.LittleEndian, uint32(sampleRate))
 	_ = binary.Write(buf, binary.LittleEndian, uint32(sampleRate*numChannels*(bitsPerSample/8)))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(numChannels*(bitsPerSample/8)))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(bitsPerSample))
 
-	// data subchunk
 	buf.WriteString("data")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(dataSize))
 
-	// Gentle fade in/out to avoid headphone pop
 	fadeSamples := sampleRate / 20
 	for i := 0; i < numSamples; i++ {
 		env := 0.35
@@ -100,11 +95,6 @@ func runNativeAudioTest(tmpDir string) NativeAudioProbeResult {
 			args: []string{"playbin", "uri=file://" + wavPath},
 		},
 		{
-			name: "gst-launch-0.10",
-			bin:  "gst-launch-0.10",
-			args: []string{"playbin2", "uri=file://" + wavPath},
-		},
-		{
 			name: "aplay",
 			bin:  "aplay",
 			args: []string{wavPath},
@@ -135,21 +125,25 @@ func runNativeAudioTest(tmpDir string) NativeAudioProbeResult {
 
 	res.Output = strings.Join(outputs, "\n")
 	if res.Output == "" {
-		res.Error = "No native audio player binary (gst-launch-1.0 / gst-launch-0.10 / aplay) found in PATH."
+		res.Error = "No native audio player binary (gst-launch-1.0 / aplay) found in PATH."
 	} else {
-		res.Error = "Native audio playback failed on all available backends."
+		res.Error = "Native audio playback failed (connect Bluetooth headphones in Kindle Settings first)."
 	}
 	res.DurationMs = time.Since(start).Milliseconds()
 	return res
 }
 
-// NativeAudioController manages a single background native audio playback process (Phase 4).
+// NativeAudioController runs a single GStreamer 1.0 background playback process on Kindle Linux.
 type NativeAudioController struct {
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	playing bool
-	source  string
-	started time.Time
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	playing  bool
+	source   string
+	bookID   string
+	trackID  string
+	started  time.Time
+	lastErr  string
+	finished bool
 }
 
 func (n *NativeAudioController) Stop() {
@@ -157,11 +151,52 @@ func (n *NativeAudioController) Stop() {
 	defer n.mu.Unlock()
 	if n.cmd != nil && n.cmd.Process != nil {
 		_ = n.cmd.Process.Kill()
-		_, _ = n.cmd.Process.Wait()
 	}
 	n.cmd = nil
 	n.playing = false
-	n.source = ""
+	n.finished = false
+}
+
+func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string) error {
+	gstBin, err := exec.LookPath("gst-launch-1.0")
+	if err != nil {
+		return fmt.Errorf("gst-launch-1.0 not available on this OS")
+	}
+
+	n.Stop()
+
+	n.mu.Lock()
+	cmd := exec.Command(gstBin, "playbin", "uri=file://"+localPath)
+	if err := cmd.Start(); err != nil {
+		n.lastErr = err.Error()
+		n.mu.Unlock()
+		return err
+	}
+	n.cmd = cmd
+	n.playing = true
+	n.finished = false
+	n.lastErr = ""
+	n.source = localPath
+	n.bookID = bookID
+	n.trackID = trackID
+	n.started = time.Now()
+	n.mu.Unlock()
+
+	go func(c *exec.Cmd) {
+		waitErr := c.Wait()
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.cmd == c {
+			n.cmd = nil
+			n.playing = false
+			n.finished = true
+			if waitErr != nil {
+				n.lastErr = waitErr.Error()
+			}
+		}
+	}(cmd)
+
+	return nil
 }
 
 func (n *NativeAudioController) Status() map[string]any {
@@ -172,9 +207,12 @@ func (n *NativeAudioController) Status() map[string]any {
 		elapsed = time.Since(n.started).Seconds()
 	}
 	return map[string]any{
-		"playing": n.playing,
-		"source":  n.source,
-		"elapsed": elapsed,
+		"playing":  n.playing,
+		"finished": n.finished,
+		"bookId":   n.bookID,
+		"trackId":  n.trackID,
+		"elapsed":  elapsed,
+		"error":    n.lastErr,
 	}
 }
 
@@ -196,6 +234,46 @@ func (s *Server) handleProbeAudioNative(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleAudioStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.audio.Status())
+}
+
+func (s *Server) handleAudioPlay(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		BookID     string `json:"bookId"`
+		BundlePath string `json:"bundlePath"`
+		TrackID    string `json:"trackId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	book, ok := s.library.Get(req.BookID)
+	if !ok {
+		_, _ = s.library.Scan()
+		book, ok = s.library.Get(req.BookID)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "book not found"})
+			return
+		}
+	}
+	localFile, err := s.library.ExtractBundleFile(book, req.BundlePath)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := s.audio.PlayFile(localFile, req.BookID, req.TrackID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.audio.Status()})
+}
+
+func (s *Server) handleAudioStop(w http.ResponseWriter, r *http.Request) {
+	s.audio.Stop()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

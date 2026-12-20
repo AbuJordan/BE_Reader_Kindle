@@ -1,7 +1,7 @@
 {
   "name": "be-reader-kindle",
   "private": true,
-  "version": "0.1.0-alpha.1",
+  "version": "0.2.0-mvp.1",
   "description": "Kindle WebKit (Mesquite / WAF) port of Bilingual Edition Reader",
   "license": "AGPL-3.0-only",
   "type": "module",

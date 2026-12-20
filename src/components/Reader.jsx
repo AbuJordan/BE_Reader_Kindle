@@ -1,0 +1,805 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  FONT_CHOICES,
+  getDefaultReaderSettings,
+} from '../reader/constants';
+import {
+  isRtlLanguageCode,
+  cleanWordToken,
+  escapeHtml,
+  findAncestor,
+  hasClass,
+  buildHighlightedTranslationHtml,
+} from '../reader/languageUtils';
+import {
+  configureKindleChrome,
+  fetchBookManifest,
+  fetchChapterData,
+  queryWordAlign,
+  fetchAudiobookSync,
+  fetchTtsManifest,
+  lookupDictionary,
+  playNativeAudio,
+  stopNativeAudio,
+  getNativeAudioStatus,
+  supportsHtml5Audio,
+  loadState,
+  saveState,
+} from '../services/KindleBridge';
+import FloatingTranslationCard from './FloatingTranslationCard';
+import TocDrawer from './TocDrawer';
+import ReaderSettingsModal from './ReaderSettingsModal';
+import TtsAudioBar from './TtsAudioBar';
+
+function getFontCss(fontId, isRtl) {
+  for (var i = 0; i < FONT_CHOICES.length; i++) {
+    if (FONT_CHOICES[i].id === fontId) {
+      return FONT_CHOICES[i].css;
+    }
+  }
+  return isRtl ? FONT_CHOICES[3].css : FONT_CHOICES[0].css;
+}
+
+export default function Reader(props) {
+  var bookSummary = props.book;
+  var settings = props.settings || getDefaultReaderSettings();
+  var onUpdateSetting = props.onUpdateSetting;
+  var onBackToLibrary = props.onBackToLibrary;
+  var onOpenWordHistory = props.onOpenWordHistory;
+  var wordHistory = props.wordHistory || [];
+  var onSaveWordItem = props.onSaveWordItem;
+
+  var _manifest = useState(null);
+  var manifest = _manifest[0];
+  var setManifest = _manifest[1];
+
+  var _chIndex = useState(0);
+  var chapterIndex = _chIndex[0];
+  var setChapterIndex = _chIndex[1];
+
+  var _chapter = useState(null);
+  var chapter = _chapter[0];
+  var setChapter = _chapter[1];
+
+  var _loading = useState(true);
+  var loading = _loading[0];
+  var setLoading = _loading[1];
+
+  var _err = useState('');
+  var error = _err[0];
+  var setError = _err[1];
+
+  var _page = useState(0);
+  var currentPage = _page[0];
+  var setCurrentPage = _page[1];
+
+  var _totalPages = useState(1);
+  var totalPages = _totalPages[0];
+  var setTotalPages = _totalPages[1];
+
+  var _stepH = useState(600);
+  var stepHeight = _stepH[0];
+  var setStepHeight = _stepH[1];
+
+  var _tocOpen = useState(false);
+  var isTocOpen = _tocOpen[0];
+  var setIsTocOpen = _tocOpen[1];
+
+  var _settingsOpen = useState(false);
+  var isSettingsOpen = _settingsOpen[0];
+  var setIsSettingsOpen = _settingsOpen[1];
+
+  var _card = useState(null);
+  var card = _card[0];
+  var setCard = _card[1];
+
+  var _dict = useState(null);
+  var dictState = _dict[0];
+  var setDictState = _dict[1];
+
+  var _flash = useState(false);
+  var isFlashing = _flash[0];
+  var setIsFlashing = _flash[1];
+
+  // Audio / TTS state
+  var _audioSync = useState(null);
+  var audiobookSync = _audioSync[0];
+  var setAudiobookSync = _audioSync[1];
+
+  var _ttsMan = useState(null);
+  var ttsManifest = _ttsMan[0];
+  var setTtsManifest = _ttsMan[1];
+
+  var _audioState = useState('idle');
+  var audioState = _audioState[0];
+  var setAudioState = _audioState[1];
+
+  var _audioLabel = useState('');
+  var audioLabel = _audioLabel[0];
+  var setAudioLabel = _audioLabel[1];
+
+  var _activeSentId = useState('');
+  var activeSentenceId = _activeSentId[0];
+  var setActiveSentenceId = _activeSentId[1];
+
+  var viewportRef = useRef(null);
+  var contentRef = useRef(null);
+  var htmlAudioRef = useRef(null);
+  var pollTimerRef = useRef(null);
+  var lastTurnTsRef = useRef(0);
+  var turnCounterRef = useRef(0);
+  var pendingEndJumpRef = useRef(false);
+  var restoredProgressRef = useRef(null);
+  var allProgressRef = useRef({});
+  var currentTrackIdxRef = useRef(0);
+  var ttsClipIdxRef = useRef(0);
+
+  var isRtl = settings.rtlOverride === 'rtl'
+    ? true
+    : settings.rtlOverride === 'ltr'
+      ? false
+      : Boolean(chapter && chapter.isRtl);
+
+  var hasAudiobook = Boolean(audiobookSync && audiobookSync.tracks && audiobookSync.tracks.length > 0);
+  var hasTtsCache = Boolean(ttsManifest && ttsManifest.clips && ttsManifest.clips.length > 0);
+  var hasAudio = hasAudiobook || hasTtsCache;
+  var audioMode = hasAudiobook ? 'audiobook' : (hasTtsCache ? 'tts' : 'none');
+
+  function triggerGhostClearFlash() {
+    setIsFlashing(true);
+    setTimeout(function () {
+      setIsFlashing(false);
+    }, 110);
+  }
+
+  function persistProgress(chIdx, pageIdx, pagesCount) {
+    if (!bookSummary || !bookSummary.id) return;
+    var map = allProgressRef.current || {};
+    map[bookSummary.id] = {
+      chapterIndex: chIdx,
+      page: pageIdx,
+      totalPages: Math.max(1, pagesCount || 1),
+      updatedAt: Date.now(),
+    };
+    allProgressRef.current = map;
+    saveState('progress', map).catch(function () {});
+  }
+
+  function recalcPagination(goToEnd) {
+    var vp = viewportRef.current;
+    var ct = contentRef.current;
+    if (!vp || !ct) return;
+    var vpH = vp.clientHeight || 600;
+    var overlap = Math.round((settings.fontSizePx || 28) * (settings.lineHeight || 1.55) * 1.15);
+    var nextStep = Math.max(180, vpH - overlap);
+    var contentH = ct.scrollHeight || vpH;
+    var pages = Math.max(1, Math.ceil(contentH / nextStep));
+    setStepHeight(nextStep);
+    setTotalPages(pages);
+
+    if (goToEnd) {
+      setCurrentPage(pages - 1);
+      persistProgress(chapterIndex, pages - 1, pages);
+    } else if (restoredProgressRef.current && restoredProgressRef.current.chapterIndex === chapterIndex) {
+      var rp = Math.min(pages - 1, Math.max(0, restoredProgressRef.current.page || 0));
+      restoredProgressRef.current = null;
+      setCurrentPage(rp);
+    } else {
+      setCurrentPage(function (prev) {
+        return Math.min(prev, pages - 1);
+      });
+    }
+  }
+
+  // Initial book load: manifest + saved progress + optional audiobook/TTS metadata
+  useEffect(function () {
+    var cancelled = false;
+    setLoading(true);
+    setError('');
+    configureKindleChrome(bookSummary.title || 'Reader');
+
+    Promise.all([
+      fetchBookManifest(bookSummary.id),
+      loadState('progress').catch(function () { return {}; }),
+    ])
+      .then(function (results) {
+        if (cancelled) return;
+        var man = results[0];
+        var progMap = results[1] || {};
+        allProgressRef.current = progMap;
+        setManifest(man);
+
+        var saved = progMap[bookSummary.id];
+        var startCh = 0;
+        if (saved && typeof saved.chapterIndex === 'number' && man && man.spine && saved.chapterIndex < man.spine.length) {
+          startCh = Math.max(0, saved.chapterIndex);
+          restoredProgressRef.current = saved;
+        }
+        setChapterIndex(startCh);
+
+        if (man && man.hasAudiobook) {
+          fetchAudiobookSync(bookSummary.id)
+            .then(function (sync) {
+              if (!cancelled && sync && sync.tracks) setAudiobookSync(sync);
+            })
+            .catch(function () {});
+        }
+        if (man && man.hasTtsCache) {
+          fetchTtsManifest(bookSummary.id)
+            .then(function (tm) {
+              if (!cancelled && tm) setTtsManifest(tm);
+            })
+            .catch(function () {});
+        }
+      })
+      .catch(function (err) {
+        if (!cancelled) {
+          setError(String(err));
+          setLoading(false);
+        }
+      });
+
+    return function () {
+      cancelled = true;
+      stopAllAudio();
+    };
+  }, [bookSummary.id]);
+
+  // Load active chapter whenever manifest or chapterIndex changes
+  useEffect(function () {
+    if (!manifest) return;
+    var cancelled = false;
+    setLoading(true);
+    setError('');
+    setCard(null);
+    setDictState(null);
+
+    fetchChapterData(bookSummary.id, chapterIndex)
+      .then(function (data) {
+        if (cancelled) return;
+        setChapter(data);
+        setCurrentPage(0);
+        setLoading(false);
+        setTimeout(function () {
+          recalcPagination(pendingEndJumpRef.current);
+          pendingEndJumpRef.current = false;
+        }, 60);
+      })
+      .catch(function (err) {
+        if (!cancelled) {
+          setError(String(err));
+          setLoading(false);
+        }
+      });
+
+    return function () {
+      cancelled = true;
+    };
+  }, [manifest, chapterIndex]);
+
+  // Recalculate discrete pages when typography or layout settings change
+  useEffect(function () {
+    if (!chapter) return;
+    var t = setTimeout(function () {
+      recalcPagination(false);
+    }, 60);
+    return function () {
+      clearTimeout(t);
+    };
+  }, [
+    settings.fontSizePx,
+    settings.lineHeight,
+    settings.marginPx,
+    settings.fontId,
+    settings.interlinear,
+    hasAudio,
+  ]);
+
+  // Highlight active sentence during audiobook/TTS playback & auto-scroll page
+  useEffect(function () {
+    var ct = contentRef.current;
+    if (!ct) return;
+    var prevActive = ct.getElementsByTagName('span');
+    for (var i = 0; i < prevActive.length; i++) {
+      if (hasClass(prevActive[i], 'reading-active')) {
+        prevActive[i].className = String(prevActive[i].className).replace(/\breading-active\b/g, '').trim();
+      }
+    }
+    if (!activeSentenceId) return;
+    var targetEl = document.getElementById(activeSentenceId);
+    if (targetEl) {
+      targetEl.className = (targetEl.className ? targetEl.className + ' ' : '') + 'reading-active';
+      var offsetTop = targetEl.offsetTop || 0;
+      var targetPage = Math.max(0, Math.min(totalPages - 1, Math.floor(offsetTop / Math.max(1, stepHeight))));
+      if (targetPage !== currentPage) {
+        setCurrentPage(targetPage);
+      }
+    }
+  }, [activeSentenceId]);
+
+  function maybeAutoRefresh() {
+    turnCounterRef.current += 1;
+    var every = settings.fullRefreshEvery || 0;
+    if (every > 0 && turnCounterRef.current % every === 0) {
+      triggerGhostClearFlash();
+    }
+  }
+
+  function handleNextPage() {
+    var now = Date.now();
+    if (now - lastTurnTsRef.current < 320) return;
+    lastTurnTsRef.current = now;
+    setCard(null);
+    setDictState(null);
+
+    if (currentPage + 1 < totalPages) {
+      var nextP = currentPage + 1;
+      setCurrentPage(nextP);
+      persistProgress(chapterIndex, nextP, totalPages);
+      maybeAutoRefresh();
+    } else if (manifest && manifest.spine && chapterIndex + 1 < manifest.spine.length) {
+      var nextCh = chapterIndex + 1;
+      pendingEndJumpRef.current = false;
+      setChapterIndex(nextCh);
+      persistProgress(nextCh, 0, 1);
+      maybeAutoRefresh();
+    }
+  }
+
+  function handlePrevPage() {
+    var now = Date.now();
+    if (now - lastTurnTsRef.current < 320) return;
+    lastTurnTsRef.current = now;
+    setCard(null);
+    setDictState(null);
+
+    if (currentPage > 0) {
+      var prevP = currentPage - 1;
+      setCurrentPage(prevP);
+      persistProgress(chapterIndex, prevP, totalPages);
+      maybeAutoRefresh();
+    } else if (chapterIndex > 0) {
+      var prevCh = chapterIndex - 1;
+      pendingEndJumpRef.current = true;
+      setChapterIndex(prevCh);
+      maybeAutoRefresh();
+    }
+  }
+
+  function stopAllAudio() {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (htmlAudioRef.current) {
+      try {
+        htmlAudioRef.current.pause();
+        htmlAudioRef.current.currentTime = 0;
+      } catch (_) {}
+    }
+    stopNativeAudio().catch(function () {});
+    setAudioState('idle');
+    setAudioLabel('');
+    setActiveSentenceId('');
+  }
+
+  function syncSentenceFromTimestamp(trackId, elapsedSec) {
+    if (!audiobookSync || !audiobookSync.sentences) return;
+    var sents = audiobookSync.sentences;
+    var keys = Object.keys(sents);
+    for (var i = 0; i < keys.length; i++) {
+      var sid = keys[i];
+      var item = sents[sid];
+      if (item && Number(item.t) === Number(trackId) && elapsedSec >= item.s && elapsedSec <= item.e) {
+        setActiveSentenceId(sid);
+        return;
+      }
+    }
+  }
+
+  function playTrackOrClip(bundlePath, label, trackIdForSync) {
+    stopAllAudio();
+    setAudioState('loading');
+    setAudioLabel(label || 'Playing...');
+
+    if (supportsHtml5Audio() && htmlAudioRef.current) {
+      // Desktop dev browser playback via HTTP 206 Byte-Range stream
+      var el = htmlAudioRef.current;
+      el.src = '/api/books/' + encodeURIComponent(bookSummary.id) + '/bundle/' + bundlePath;
+      el.ontimeupdate = function () {
+        if (trackIdForSync !== null && trackIdForSync !== undefined) {
+          syncSentenceFromTimestamp(trackIdForSync, el.currentTime || 0);
+        }
+      };
+      el.onended = function () {
+        setAudioState('idle');
+        setAudioLabel('Finished');
+      };
+      el.onerror = function () {
+        setAudioState('idle');
+        setAudioLabel('Audio error');
+      };
+      var p = el.play();
+      setAudioState('playing');
+      if (p && typeof p.catch === 'function') {
+        p.catch(function (err) {
+          setAudioState('idle');
+          setAudioLabel(String(err));
+        });
+      }
+      return;
+    }
+
+    // Kindle native GStreamer 1.0 playback via companion server
+    playNativeAudio(bookSummary.id, bundlePath, trackIdForSync)
+      .then(function (res) {
+        if (!res || !res.ok) {
+          setAudioState('idle');
+          setAudioLabel((res && res.error) || 'Connect Bluetooth audio');
+          return;
+        }
+        setAudioState('playing');
+        pollTimerRef.current = setInterval(function () {
+          getNativeAudioStatus()
+            .then(function (st) {
+              if (!st) return;
+              if (st.playing) {
+                if (trackIdForSync !== null && trackIdForSync !== undefined) {
+                  syncSentenceFromTimestamp(trackIdForSync, st.elapsed || 0);
+                }
+              } else {
+                clearInterval(pollTimerRef.current);
+                pollTimerRef.current = null;
+                setAudioState('idle');
+                setAudioLabel(st.error ? 'Audio: ' + st.error : '');
+              }
+            })
+            .catch(function () {});
+        }, 450);
+      })
+      .catch(function (err) {
+        setAudioState('idle');
+        setAudioLabel(String(err));
+      });
+  }
+
+  function handleAudioPlayPause() {
+    if (audioState === 'playing') {
+      stopAllAudio();
+      return;
+    }
+    if (hasAudiobook) {
+      var tracks = audiobookSync.tracks;
+      var idx = Math.max(0, Math.min(tracks.length - 1, currentTrackIdxRef.current));
+      var tr = tracks[idx];
+      if (tr && tr.file) {
+        playTrackOrClip(tr.file, tr.title || ('Track ' + (idx + 1)), tr.id);
+      }
+    } else if (hasTtsCache) {
+      var clips = ttsManifest.clips;
+      var cIdx = Math.max(0, Math.min(clips.length - 1, ttsClipIdxRef.current));
+      var clip = clips[cIdx];
+      if (clip && clip.file) {
+        if (clip.sentenceId) setActiveSentenceId(clip.sentenceId);
+        playTrackOrClip('audio/' + clip.file, 'TTS ' + (cIdx + 1) + '/' + clips.length, null);
+      }
+    }
+  }
+
+  function handleAudioStep(delta) {
+    if (hasAudiobook) {
+      var tracks = audiobookSync.tracks;
+      currentTrackIdxRef.current = Math.max(0, Math.min(tracks.length - 1, currentTrackIdxRef.current + delta));
+      var tr = tracks[currentTrackIdxRef.current];
+      if (tr && tr.file) playTrackOrClip(tr.file, tr.title || ('Track ' + (currentTrackIdxRef.current + 1)), tr.id);
+    } else if (hasTtsCache) {
+      var clips = ttsManifest.clips;
+      ttsClipIdxRef.current = Math.max(0, Math.min(clips.length - 1, ttsClipIdxRef.current + delta));
+      var clip = clips[ttsClipIdxRef.current];
+      if (clip && clip.file) {
+        if (clip.sentenceId) setActiveSentenceId(clip.sentenceId);
+        playTrackOrClip('audio/' + clip.file, 'TTS ' + (ttsClipIdxRef.current + 1) + '/' + clips.length, null);
+      }
+    }
+  }
+
+  function handleViewportClick(e) {
+    var target = e.target;
+    var root = contentRef.current;
+    if (!target || !root) return;
+
+    // 1. In-situ Footnote link click
+    var fnLink = findAncestor(target, root, function (el) {
+      if (el.tagName && el.tagName.toLowerCase() === 'a') {
+        if (el.getAttribute('data-footnote') || hasClass(el, 'footnote-ref') || hasClass(el, '_idFootnoteLink')) {
+          return true;
+        }
+      }
+      return false;
+    });
+    if (fnLink) {
+      e.preventDefault();
+      e.stopPropagation();
+      var fnText = fnLink.getAttribute('data-footnote') || '';
+      if (!fnText) {
+        var href = fnLink.getAttribute('href') || '';
+        var hashIdx = href.indexOf('#');
+        if (hashIdx !== -1) {
+          var fnTarget = document.getElementById(href.slice(hashIdx + 1));
+          if (fnTarget) fnText = fnTarget.textContent || '';
+        }
+      }
+      setDictState(null);
+      setCard({
+        mode: 'footnote',
+        html: escapeHtml(fnText || '(Footnote content not found)').replace(/\n/g, '<br/>'),
+        isAi: false,
+        targetRtl: isRtl,
+      });
+      return;
+    }
+
+    // 2. Bilingual sentence / word tap (<w> or span.src)
+    var wordEl = findAncestor(target, root, function (el) {
+      return el.tagName && el.tagName.toLowerCase() === 'w';
+    });
+    var srcEl = findAncestor(target, root, function (el) {
+      return hasClass(el, 'src') && el.id && el.id.indexOf('src_') === 0;
+    });
+
+    if (srcEl) {
+      e.stopPropagation();
+      var trgId = 'trg_' + srcEl.id.slice(4);
+      var trgEl = document.getElementById(trgId);
+      var isAi = Boolean(
+        trgEl && (trgEl.getAttribute('data-translation-type') === 'ai' || hasClass(trgEl, 'ai-trans'))
+      );
+      var trgLang = (trgEl && trgEl.getAttribute('lang')) || (chapter && chapter.targetLang) || 'en';
+      var wordText = wordEl ? cleanWordToken(wordEl.textContent || '') : '';
+      var wordId = wordEl ? (wordEl.id || '') : '';
+      var wordLemma = wordEl ? (wordEl.getAttribute('data-l') || '') : '';
+      var initialHtml = trgEl
+        ? buildHighlightedTranslationHtml(trgEl, [])
+        : escapeHtml('(No inline translation found for this sentence)');
+
+      setDictState(null);
+      setCard({
+        mode: 'translation',
+        srcId: srcEl.id,
+        sourceText: (srcEl.textContent || '').trim(),
+        translationText: trgEl ? (trgEl.textContent || '').trim() : '',
+        html: initialHtml,
+        isAi: isAi,
+        targetRtl: isRtlLanguageCode(trgLang),
+        wordText: wordText,
+        wordId: wordId,
+        wordLemma: wordLemma,
+        srcLang: (srcEl.getAttribute('lang')) || (chapter && chapter.sourceLang) || 'de',
+        trgLang: trgLang,
+      });
+
+      if (wordId && manifest && manifest.hasWordMappings && trgEl) {
+        queryWordAlign(bookSummary.id, wordId)
+          .then(function (res) {
+            var matches = (res && res.matches) || [];
+            if (matches.length > 0) {
+              var hlHtml = buildHighlightedTranslationHtml(trgEl, matches);
+              setCard(function (prev) {
+                if (!prev || prev.wordId !== wordId) return prev;
+                var next = {};
+                for (var k in prev) next[k] = prev[k];
+                next.html = hlHtml;
+                return next;
+              });
+            }
+          })
+          .catch(function () {});
+      }
+      return;
+    }
+
+    // 3. Margin tap zones for quick page turning
+    var vp = viewportRef.current;
+    if (vp) {
+      var rect = vp.getBoundingClientRect();
+      var relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+      if (relX < 0.28) {
+        if (isRtl) handleNextPage(); else handlePrevPage();
+      } else if (relX > 0.72) {
+        if (isRtl) handlePrevPage(); else handleNextPage();
+      }
+    }
+  }
+
+  function isCurrentWordStarred() {
+    if (!card || !card.wordText) return false;
+    var key = card.wordText.toLowerCase();
+    for (var i = 0; i < wordHistory.length; i++) {
+      if (wordHistory[i].wordLower === key && wordHistory[i].bookId === bookSummary.id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function handleToggleStar() {
+    if (!card || !card.wordText || !onSaveWordItem) return;
+    onSaveWordItem({
+      id: bookSummary.id + '_' + card.wordText.toLowerCase(),
+      bookId: bookSummary.id,
+      bookTitle: bookSummary.title,
+      chapterTitle: (chapter && chapter.title) || '',
+      word: card.wordText,
+      wordLower: card.wordText.toLowerCase(),
+      lemma: card.wordLemma || '',
+      sentence: card.sourceText || '',
+      translation: card.translationText || '',
+      definition: (dictState && dictState.definition) || '',
+      srcLang: card.srcLang || '',
+      trgLang: card.trgLang || '',
+      createdAt: Date.now(),
+    });
+  }
+
+  function handleDefineWord() {
+    if (!card || !card.wordText) return;
+    setDictState({ loading: true, definition: '', source: '', examples: [] });
+    lookupDictionary(card.wordText, card.wordLemma, card.srcLang, card.trgLang)
+      .then(function (res) {
+        var defText = '';
+        if (res && res.definition) {
+          defText = res.definition;
+        } else if (res && res.translations && res.translations.length) {
+          defText = res.translations.join(', ');
+        } else if (res && res.gloss) {
+          defText = res.gloss;
+        } else {
+          defText = 'No definition found.';
+        }
+        setDictState({
+          loading: false,
+          source: (res && res.source) || 'dict',
+          definition: defText,
+          examples: (res && res.examples) || [],
+        });
+      })
+      .catch(function (err) {
+        setDictState({
+          loading: false,
+          source: 'error',
+          error: String(err),
+          examples: [],
+        });
+      });
+  }
+
+  var fontCss = getFontCss(settings.fontId, isRtl);
+  var translateYpx = currentPage * stepHeight;
+
+  return (
+    <div className={'be-reader-root' + (settings.interlinear ? ' be-interlinear' : '')}>
+      {isFlashing && <div className="be-eink-flash-overlay" />}
+
+      {/* Compact Top Bar */}
+      <div className="be-reader-topbar">
+        <table className="be-topbar-table">
+          <tbody>
+            <tr>
+              <td style={{ width: '24%', textAlign: 'left' }}>
+                <button
+                  type="button"
+                  className="eink-btn-sm"
+                  onClick={function () {
+                    stopAllAudio();
+                    onBackToLibrary();
+                  }}
+                >
+                  &lt; Library
+                </button>
+              </td>
+              <td style={{ width: '40%', textAlign: 'center' }} className="be-reader-chtitle">
+                {(chapter && chapter.title) || (manifest && manifest.title) || bookSummary.title}
+              </td>
+              <td style={{ width: '36%', textAlign: 'right' }}>
+                <button type="button" className="eink-btn-sm" onClick={function () { setIsTocOpen(true); }}>
+                  TOC
+                </button>
+                <button type="button" className="eink-btn-sm" onClick={function () { setIsSettingsOpen(true); }}>
+                  Aa
+                </button>
+                <button type="button" className="eink-btn-sm" onClick={onOpenWordHistory}>
+                  Words
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      {/* Discrete Paginated Chapter Viewport */}
+      <div
+        ref={viewportRef}
+        className={'be-reader-viewport' + (hasAudio ? ' has-audio-strip' : '')}
+        onClick={handleViewportClick}
+      >
+        {loading ? (
+          <div className="be-loading-msg">Loading chapter...</div>
+        ) : error ? (
+          <div className="be-loading-msg">Error: {error}</div>
+        ) : (
+          <div
+            ref={contentRef}
+            className="be-reader-content"
+            dir={isRtl ? 'rtl' : 'ltr'}
+            style={{
+              fontFamily: fontCss,
+              fontSize: settings.fontSizePx + 'px',
+              lineHeight: settings.lineHeight,
+              paddingLeft: settings.marginPx + 'px',
+              paddingRight: settings.marginPx + 'px',
+              transform: 'translateY(-' + translateYpx + 'px)',
+              WebkitTransform: 'translateY(-' + translateYpx + 'px)',
+            }}
+            dangerouslySetInnerHTML={{ __html: (chapter && chapter.bodyHtml) || '' }}
+          />
+        )}
+      </div>
+
+      <audio ref={htmlAudioRef} preload="none" style={{ display: 'none' }} />
+
+      {/* Persistent Bottom Navigation + Audiobook/TTS Bar */}
+      <TtsAudioBar
+        isRtl={isRtl}
+        currentPage={currentPage}
+        totalPages={totalPages}
+        chapterIndex={chapterIndex}
+        totalChapters={(manifest && manifest.spine && manifest.spine.length) || 1}
+        onPrevPage={handlePrevPage}
+        onNextPage={handleNextPage}
+        hasAudio={hasAudio}
+        audioMode={audioMode}
+        audioState={audioState}
+        audioLabel={audioLabel}
+        onAudioPlayPause={handleAudioPlayPause}
+        onAudioStop={stopAllAudio}
+        onAudioPrev={function () { handleAudioStep(-1); }}
+        onAudioNext={function () { handleAudioStep(1); }}
+      />
+
+      {/* Floating Translation / Footnote Card */}
+      <FloatingTranslationCard
+        card={card}
+        dictState={dictState}
+        isStarred={isCurrentWordStarred()}
+        onClose={function () {
+          setCard(null);
+          setDictState(null);
+        }}
+        onToggleStar={handleToggleStar}
+        onDefineWord={handleDefineWord}
+      />
+
+      {/* TOC Drawer */}
+      <TocDrawer
+        isOpen={isTocOpen}
+        toc={(manifest && manifest.toc) || []}
+        currentChapterIndex={chapterIndex}
+        onClose={function () { setIsTocOpen(false); }}
+        onSelectChapter={function (idx) {
+          pendingEndJumpRef.current = false;
+          setChapterIndex(idx);
+          persistProgress(idx, 0, 1);
+        }}
+      />
+
+      {/* Reader Settings Modal */}
+      <ReaderSettingsModal
+        isOpen={isSettingsOpen}
+        settings={settings}
+        onClose={function () { setIsSettingsOpen(false); }}
+        onUpdateSetting={onUpdateSetting}
+        onManualRefresh={triggerGhostClearFlash}
+      />
+    </div>
+  );
+}

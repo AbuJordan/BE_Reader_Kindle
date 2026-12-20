@@ -1,10 +1,17 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -15,12 +22,10 @@ var (
 type WordAlignResult struct {
 	WordID    string   `json:"wordId"`
 	Matches   []string `json:"matches"`
-	Direction string   `json:"direction"` // "source_to_target" | "target_to_source"
+	Direction string   `json:"direction"`
 	DBUsed    string   `json:"dbUsed,omitempty"`
 }
 
-// QueryWordMappings uses the Kindle's built-in /usr/bin/sqlite3 binary against the chapter's
-// extracted mappings_cXX.db (or unified mappings.db), avoiding WASM/sql-asm RAM bloat.
 func (l *BookLibrary) QueryWordMappings(book *BookSummary, wordID string) (WordAlignResult, error) {
 	res := WordAlignResult{
 		WordID:  wordID,
@@ -91,4 +96,109 @@ func selectMappingDB(mappingFiles []string, wordID string) string {
 		}
 	}
 	return mappingFiles[0]
+}
+
+// handleDictionaryLookup tries local offline SQLite dictionaries first, then proxies
+// to the Bilingual Edition edge dictionary over Go's modern TLS 1.3 stack if Wi-Fi is online.
+func (s *Server) handleDictionaryLookup(w http.ResponseWriter, r *http.Request) {
+	word := strings.TrimSpace(r.URL.Query().Get("word"))
+	lemma := strings.TrimSpace(r.URL.Query().Get("lemma"))
+	srcLang := strings.TrimSpace(r.URL.Query().Get("src"))
+	tgtLang := strings.TrimSpace(r.URL.Query().Get("tgt"))
+	if word == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing word"})
+		return
+	}
+	if srcLang == "" {
+		srcLang = "de"
+	}
+	if tgtLang == "" {
+		tgtLang = "en"
+	}
+
+	// 1. Check offline SQLite dictionaries in <dataDir>/../dictionaries/
+	dictDir := filepath.Join(filepath.Dir(s.dataDir), "dictionaries")
+	if offlineDef := queryLocalSqliteDictionaries(dictDir, word, lemma); offlineDef != "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"source":     "offline",
+			"word":       word,
+			"definition": offlineDef,
+			"examples":   []any{},
+		})
+		return
+	}
+
+	// 2. Fallback to Bilingual Edition edge dictionary API over Go TLS 1.3 (graceful offline degradation)
+	queryWord := word
+	if lemma != "" {
+		queryWord = lemma
+	}
+	apiURL := fmt.Sprintf(
+		"https://ebook-store-api.jeremyhbullard.workers.dev/api/dictionary?word=%s&src=%s&tgt=%s",
+		url.QueryEscape(queryWord),
+		url.QueryEscape(srcLang),
+		url.QueryEscape(tgtLang),
+	)
+
+	client := &http.Client{Timeout: 4 * time.Second}
+	resp, err := client.Get(apiURL)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"source":     "offline-unavailable",
+			"word":       word,
+			"definition": "Offline mode (no local dictionary match and Wi-Fi unavailable).",
+			"examples":   []any{},
+		})
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	var parsed map[string]any
+	if json.Unmarshal(body, &parsed) == nil {
+		parsed["source"] = "online"
+		writeJSON(w, http.StatusOK, parsed)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"source":     "online-raw",
+		"word":       word,
+		"definition": strings.TrimSpace(string(body)),
+		"examples":   []any{},
+	})
+}
+
+func sqlEscapeSingleQuote(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
+func queryLocalSqliteDictionaries(dictDir, word, lemma string) string {
+	sqliteBin, err := exec.LookPath("sqlite3")
+	if err != nil {
+		return ""
+	}
+	entries, err := os.ReadDir(dictDir)
+	if err != nil {
+		return ""
+	}
+	candidates := []string{strings.ToLower(word)}
+	if lemma != "" && strings.ToLower(lemma) != candidates[0] {
+		candidates = append(candidates, strings.ToLower(lemma))
+	}
+
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".db") {
+			continue
+		}
+		dbPath := filepath.Join(dictDir, e.Name())
+		for _, cand := range candidates {
+			esc := sqlEscapeSingleQuote(cand)
+			// Try standard entries(word, definition) schema
+			q := fmt.Sprintf("SELECT definition FROM entries WHERE lower(word) = '%s' LIMIT 3;", esc)
+			out, err := exec.Command(sqliteBin, "-noheader", "-batch", dbPath, q).Output()
+			if err == nil && strings.TrimSpace(string(out)) != "" {
+				return strings.TrimSpace(string(out))
+			}
+		}
+	}
+	return ""
 }

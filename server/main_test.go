@@ -1,11 +1,14 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -32,6 +35,63 @@ func TestSelectMappingDB(t *testing.T) {
 	}
 }
 
+func createSampleBilingualEpub(t *testing.T, destPath string) {
+	t.Helper()
+	f, err := os.Create(destPath)
+	if err != nil {
+		t.Fatalf("create epub: %v", err)
+	}
+	zw := zip.NewWriter(f)
+	files := map[string]string{
+		"META-INF/container.xml": `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
+		"OEBPS/content.opf": `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test Bilingual</dc:title><dc:creator>Author A</dc:creator><dc:language>fr</dc:language></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="c1"/></spine></package>`,
+		"OEBPS/toc.ncx": `<?xml version="1.0"?><ncx><navMap><navPoint id="n1"><navLabel><text>Chapitre Premier</text></navLabel><content src="text/ch1.xhtml"/></navPoint></navMap></ncx>`,
+		"OEBPS/text/ch1.xhtml": `<?xml version="1.0"?><html><body><img src="../images/fig1.png"/><p><span class="bilingual-pair"><span class="src" id="src_c01_0001" lang="fr"><w id="s_c01_0001_0">Bonjour</w></span><span class="trans" id="trg_c01_0001" lang="en"><w id="t_c01_0001_0">Hello</w></span></span></p></body></html>`,
+	}
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		_, _ = w.Write([]byte(content))
+	}
+	_ = zw.Close()
+	_ = f.Close()
+}
+
+func TestBookScanManifestAndChapterRewrite(t *testing.T) {
+	tmp := t.TempDir()
+	booksDir := filepath.Join(tmp, "books")
+	_ = os.MkdirAll(booksDir, 0755)
+	createSampleBilingualEpub(t, filepath.Join(booksDir, "sample.epub"))
+
+	lib := NewBookLibrary(booksDir, filepath.Join(tmp, "tmp"))
+	books, err := lib.Scan()
+	if err != nil || len(books) != 1 {
+		t.Fatalf("expected 1 book, got %d (err=%v)", len(books), err)
+	}
+	if books[0].Title != "Test Bilingual" || books[0].Author != "Author A" {
+		t.Fatalf("unexpected metadata: %+v", books[0])
+	}
+
+	manifest, err := lib.LoadManifest(&books[0])
+	if err != nil || len(manifest.Toc) != 1 || manifest.Toc[0].Title != "Chapitre Premier" {
+		t.Fatalf("unexpected TOC: %+v (err=%v)", manifest, err)
+	}
+
+	ch, err := lib.LoadChapter(&books[0], 0)
+	if err != nil {
+		t.Fatalf("load chapter: %v", err)
+	}
+	if ch.SourceLang != "fr" || ch.TargetLang != "en" || ch.IsRtl {
+		t.Fatalf("unexpected langs: %+v", ch)
+	}
+	expectedImg := "/api/books/" + books[0].ID + "/resource/OEBPS/images/fig1.png"
+	if !strings.Contains(ch.BodyHTML, expectedImg) {
+		t.Fatalf("expected rewritten image path %q in %q", expectedImg, ch.BodyHTML)
+	}
+}
+
 func TestHealthAndProbeReport(t *testing.T) {
 	tmp := t.TempDir()
 	srv := &Server{
@@ -47,7 +107,6 @@ func TestHealthAndProbeReport(t *testing.T) {
 		audio:       &NativeAudioController{},
 	}
 
-	// Health endpoint
 	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 	rec := httptest.NewRecorder()
 	srv.handleHealth(rec, req)
@@ -62,7 +121,6 @@ func TestHealthAndProbeReport(t *testing.T) {
 		t.Fatalf("expected initialMode=probe, got %v", health["initialMode"])
 	}
 
-	// Probe report save
 	body := bytes.NewBufferString(`{"userAgent":"KindleTest","innerWidth":1072}`)
 	req2 := httptest.NewRequest(http.MethodPost, "/api/probe/report", body)
 	rec2 := httptest.NewRecorder()
@@ -71,7 +129,6 @@ func TestHealthAndProbeReport(t *testing.T) {
 		t.Fatalf("report status = %d, body=%s", rec2.Code, rec2.Body.String())
 	}
 
-	// WAV tone endpoint
 	req3 := httptest.NewRequest(http.MethodGet, "/api/probe/tone.wav", nil)
 	rec3 := httptest.NewRecorder()
 	srv.handleProbeToneWAV(rec3, req3)
