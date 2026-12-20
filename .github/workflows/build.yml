@@ -28,11 +28,21 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Build & Package KUAL Extension ZIP
-        run: npm run package:kual
+      - name: Build & Package KUAL Extension ZIP + KPM .kpkg
+        run: |
+          npm run package:kual
+          npm run package:kpkg
 
       - name: Upload KUAL Release Artifact
         uses: actions/upload-artifact@v4
         with:
           name: be-reader-kindle-kual
           path: release/be-reader-kindle-kual.zip
+
+      - name: Upload KPM .kpkg Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: be-reader-kindle-kpkg
+          path: |
+            release/*.kpkg
+            release/kpm-manifest.v2.snippet.json

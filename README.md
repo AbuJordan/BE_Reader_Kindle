@@ -133,6 +133,9 @@ npm run dev
 
 # Build ready-to-install Kindle ZIP -> release/be-reader-kindle-kual.zip
 npm run package:kual
+
+# Build KPM (Kindle Package Manager) .kpkg -> release/be-reader_<ver>_kindlehf-kindlepw2.kpkg
+npm run package:kpkg
 ```
 
 ---
