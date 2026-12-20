@@ -127,19 +127,49 @@ func (s *Server) handleDictionaryLookup(w http.ResponseWriter, r *http.Request) 
 		queryWord = word
 	}
 
-	// 1. Check offline SQLite dictionaries in <dataDir>/../dictionaries/
-	dictDir := filepath.Join(filepath.Dir(s.dataDir), "dictionaries")
-	if offlineDef := queryLocalSqliteDictionaries(dictDir, cleanWord, queryWord); offlineDef != "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"source":     "offline",
-			"word":       word,
-			"definition": offlineDef,
-			"examples":   []any{},
-		})
-		return
+	examplesOnly := r.URL.Query().Get("examplesOnly") == "1"
+
+	// 1. Check downloaded Bilingual Edition offline dictionary packs first (< 2ms, 100% offline!)
+	hasOfflineForPair := false
+	if !examplesOnly && s.offlineDicts != nil {
+		if offlineRes, hasDict := s.offlineDicts.Lookup(word, lemma, srcLang, tgtLang); hasDict {
+			hasOfflineForPair = true
+			if offlineRes != nil && offlineRes.Found {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"source":            "offline-pack",
+					"hasOfflineForPair": true,
+					"dictId":            offlineRes.DictID,
+					"dictName":          offlineRes.DictName,
+					"dictSource":        offlineRes.DictSource,
+					"word":              word,
+					"headword":          offlineRes.Headword,
+					"matchedVia":        offlineRes.MatchedVia,
+					"ipa":               offlineRes.IPA,
+					"senses":            offlineRes.Senses,
+					"definition":        offlineRes.Definition,
+					"examples":          []any{},
+				})
+				return
+			}
+		}
 	}
 
-	// 2. Fallback to Bilingual Edition edge dictionary API over Go TLS 1.3 (graceful offline degradation)
+	// 2. Check legacy local SQLite dictionaries in <dataDir>/../dictionaries/
+	if !examplesOnly {
+		dictDir := filepath.Join(filepath.Dir(s.dataDir), "dictionaries")
+		if offlineDef := queryLocalSqliteDictionaries(dictDir, cleanWord, queryWord); offlineDef != "" {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"source":            "offline",
+				"hasOfflineForPair": true,
+				"word":              word,
+				"definition":        offlineDef,
+				"examples":          []any{},
+			})
+			return
+		}
+	}
+
+	// 3. Fallback to Bilingual Edition edge dictionary API over Go TLS 1.3 (graceful offline degradation)
 	apiURL := fmt.Sprintf(
 		"https://ebook-store-api.jeremyhbullard.workers.dev/api/dictionary?word=%s&src=%s&tgt=%s",
 		url.QueryEscape(queryWord),
@@ -147,14 +177,19 @@ func (s *Server) handleDictionaryLookup(w http.ResponseWriter, r *http.Request) 
 		url.QueryEscape(tgtLang),
 	)
 
-	client := &http.Client{Timeout: 4 * time.Second}
-	resp, err := client.Get(apiURL)
+	reqHTTP, _ := http.NewRequest(http.MethodGet, apiURL, nil)
+	if reqHTTP != nil {
+		reqHTTP.Header.Set("User-Agent", kindleUserAgent)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(reqHTTP)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"source":     "offline-unavailable",
-			"word":       word,
-			"definition": "Offline mode (no local dictionary match and Wi-Fi unavailable).",
-			"examples":   []any{},
+			"source":            "offline-unavailable",
+			"hasOfflineForPair": hasOfflineForPair,
+			"word":              word,
+			"definition":        "Offline mode (no local dictionary match and Wi-Fi unavailable).",
+			"examples":          []any{},
 		})
 		return
 	}
@@ -163,14 +198,16 @@ func (s *Server) handleDictionaryLookup(w http.ResponseWriter, r *http.Request) 
 	var parsed map[string]any
 	if json.Unmarshal(body, &parsed) == nil {
 		parsed["source"] = "online"
+		parsed["hasOfflineForPair"] = hasOfflineForPair
 		writeJSON(w, http.StatusOK, parsed)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"source":     "online-raw",
-		"word":       word,
-		"definition": strings.TrimSpace(string(body)),
-		"examples":   []any{},
+		"source":            "online-raw",
+		"hasOfflineForPair": hasOfflineForPair,
+		"word":              word,
+		"definition":        strings.TrimSpace(string(body)),
+		"examples":          []any{},
 	})
 }
 

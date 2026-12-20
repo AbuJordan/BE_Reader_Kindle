@@ -4,6 +4,7 @@ import Library from './components/Library';
 import Reader from './components/Reader';
 import WordHistory from './components/WordHistory';
 import AccountModal, { formatCreditUsd } from './components/AccountModal';
+import DictionaryManagerModal from './components/DictionaryManagerModal';
 import { getDefaultReaderSettings } from './reader/constants';
 import {
   configureKindleChrome,
@@ -92,6 +93,18 @@ export default function App() {
   function openAccountModal(preferredMode) {
     setAccountMode(preferredMode || 'qr');
     setAccountOpen(true);
+  }
+
+  var _dictModal = useState({ open: false, src: '', tgt: 'en' });
+  var dictModal = _dictModal[0];
+  var setDictModal = _dictModal[1];
+
+  var _dictVersion = useState(0);
+  var dictVersion = _dictVersion[0];
+  var setDictVersion = _dictVersion[1];
+
+  function openDictModal(srcLang, tgtLang) {
+    setDictModal({ open: true, src: srcLang || '', tgt: tgtLang || 'en' });
   }
 
   function loadLibrary() {
@@ -232,7 +245,9 @@ export default function App() {
           book={activeBook}
           settings={settings}
           authStatus={authStatus}
+          dictVersion={dictVersion}
           onOpenAccount={openAccountModal}
+          onOpenDictionaries={openDictModal}
           onUpdateSetting={handleUpdateSetting}
           wordHistory={wordHistory}
           onSaveWordItem={handleToggleSaveWord}
@@ -253,6 +268,13 @@ export default function App() {
           onUpdateSetting={handleUpdateSetting}
           onAuthChanged={function (next) { setAuthStatus(next); }}
           onClose={function () { setAccountOpen(false); }}
+        />
+        <DictionaryManagerModal
+          isOpen={dictModal.open}
+          srcLang={dictModal.src}
+          tgtLang={dictModal.tgt}
+          onDictChanged={function () { setDictVersion(function (v) { return v + 1; }); }}
+          onClose={function () { setDictModal({ open: false, src: '', tgt: 'en' }); }}
         />
       </div>
     );
@@ -278,6 +300,13 @@ export default function App() {
             onClick={function () { setActiveTab('words'); }}
           >
             Words ({wordHistory.length})
+          </button>
+          <button
+            type="button"
+            className="eink-btn"
+            onClick={function () { openDictModal('', 'en'); }}
+          >
+            Dictionaries
           </button>
           <button
             type="button"
@@ -331,6 +360,13 @@ export default function App() {
         onUpdateSetting={handleUpdateSetting}
         onAuthChanged={function (next) { setAuthStatus(next); }}
         onClose={function () { setAccountOpen(false); }}
+      />
+      <DictionaryManagerModal
+        isOpen={dictModal.open}
+        srcLang={dictModal.src}
+        tgtLang={dictModal.tgt}
+        onDictChanged={function () { setDictVersion(function (v) { return v + 1; }); }}
+        onClose={function () { setDictModal({ open: false, src: '', tgt: 'en' }); }}
       />
     </div>
   );

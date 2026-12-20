@@ -91,6 +91,20 @@ export default function ReaderSettingsModal(props) {
             </div>
           )}
 
+          {/* Offline Dictionaries (same packs as Android app) */}
+          {props.onOpenDictionaries && (
+            <div className="be-setting-block">
+              <div className="be-setting-label">Offline Dictionaries</div>
+              <button
+                type="button"
+                className="eink-btn"
+                onClick={props.onOpenDictionaries}
+              >
+                Download / Manage Offline Dictionaries
+              </button>
+            </div>
+          )}
+
           {/* Optional BYOK OpenRouter API Key */}
           <div className="be-setting-block">
             <div className="be-setting-label">

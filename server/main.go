@@ -28,9 +28,10 @@ type Server struct {
 	reportFile  string
 	initialMode string
 	startedAt   time.Time
-	library     *BookLibrary
-	audio       *NativeAudioController
-	auth        *AuthManager
+	library      *BookLibrary
+	audio        *NativeAudioController
+	auth         *AuthManager
+	offlineDicts *OfflineDictManager
 }
 
 func defaultPaths() (booksDir, dataDir, tmpDir, reportFile string) {
@@ -75,9 +76,10 @@ func main() {
 		reportFile:  *reportFile,
 		initialMode: initMode,
 		startedAt:   time.Now(),
-		library:     NewBookLibrary(*booksDir, *tmpDir),
-		audio:       NewNativeAudioController(),
-		auth:        NewAuthManager(*dataDir),
+		library:      NewBookLibrary(*booksDir, *tmpDir),
+		audio:        NewNativeAudioController(),
+		auth:         NewAuthManager(*dataDir),
+		offlineDicts: NewOfflineDictManager(*dataDir),
 	}
 
 	_, _ = srv.library.Scan()
@@ -99,6 +101,11 @@ func main() {
 	mux.HandleFunc("/api/audio/play", srv.handleAudioPlay)
 	mux.HandleFunc("/api/audio/stop", srv.handleAudioStop)
 	mux.HandleFunc("/api/dict/lookup", srv.handleDictionaryLookup)
+	mux.HandleFunc("/api/dict/catalog", srv.handleDictCatalog)
+	mux.HandleFunc("/api/dict/installed", srv.handleDictInstalled)
+	mux.HandleFunc("/api/dict/download", srv.handleDictDownload)
+	mux.HandleFunc("/api/dict/active", srv.handleDictSetActive)
+	mux.HandleFunc("/api/dict/remove", srv.handleDictRemove)
 	mux.HandleFunc("/api/ai/status", srv.handleAIStatus)
 	mux.HandleFunc("/api/ai/explain", srv.handleAIExplain)
 	mux.HandleFunc("/api/ai/translate", srv.handleAITranslate)
@@ -149,17 +156,12 @@ func (s *Server) handleSystemStop(w http.ResponseWriter, r *http.Request) {
 			_ = exec.CommandContext(ctx1, lipcBin, "com.lab126.appmgrd", "stop", "app://com.bilingualedition.reader").Run()
 			cancel1()
 		}
-		// 2. Ensure our Mesquite process actually terminates so Kindle returns to Home Library immediately
+		// 2. Ensure our Mesquite process actually terminates so Kindle returns to Home Library cleanly
+		// (Do NOT call appmgrd start app://com.lab126.booklet.home — fw 5.20.x shows "selected application could not be started")
 		if pkillBin, err := exec.LookPath("pkill"); err == nil {
 			ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = exec.CommandContext(ctx2, pkillBin, "-f", "mesquite -l com.bilingualedition.reader").Run()
 			cancel2()
-		}
-		// 3. Fallback: bring Kindle Home booklet forward if still needed
-		if lipcBin, err := exec.LookPath("lipc-set-prop"); err == nil {
-			ctx3, cancel3 := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = exec.CommandContext(ctx3, lipcBin, "com.lab126.appmgrd", "start", "app://com.lab126.booklet.home").Run()
-			cancel3()
 		}
 		time.Sleep(200 * time.Millisecond)
 		os.Exit(0)

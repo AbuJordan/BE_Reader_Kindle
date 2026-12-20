@@ -1021,7 +1021,7 @@ export default function Reader(props) {
                   TOC
                 </button>
                 <button type="button" className="eink-btn-sm" onClick={function () { setIsSettingsOpen(true); }}>
-                  Aa
+                  Settings
                 </button>
                 <button type="button" className="eink-btn-sm" onClick={onOpenWordHistory}>
                   Words
@@ -1103,8 +1103,10 @@ export default function Reader(props) {
         target={wordAnalysisTarget}
         initialTab={wordAnalysisTab}
         isStarred={isCurrentWordStarred()}
+        dictVersion={props.dictVersion}
         onToggleStar={handleToggleStar}
         onOpenAccount={props.onOpenAccount}
+        onOpenDictionaries={props.onOpenDictionaries}
         onClose={function () {
           setWordAnalysisTarget(null);
           if (!card) setSelectedWordId('');
@@ -1137,6 +1139,15 @@ export default function Reader(props) {
         onOpenAccount={function () {
           setIsSettingsOpen(false);
           if (props.onOpenAccount) props.onOpenAccount();
+        }}
+        onOpenDictionaries={function () {
+          setIsSettingsOpen(false);
+          if (props.onOpenDictionaries) {
+            props.onOpenDictionaries(
+              (manifest && manifest.language) || bookSummary.language || '',
+              'en'
+            );
+          }
         }}
         onClose={function () { setIsSettingsOpen(false); }}
         onUpdateSetting={onUpdateSetting}

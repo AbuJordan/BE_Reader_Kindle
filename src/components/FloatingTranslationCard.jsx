@@ -101,7 +101,7 @@ export default function FloatingTranslationCard(props) {
             {card.wordText && (
               <button
                 type="button"
-                className="eink-btn-sm primary"
+                className="eink-btn-sm"
                 onClick={function () { props.onOpenWordAnalysis('ai'); }}
               >
                 Word Analysis

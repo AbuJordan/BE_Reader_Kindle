@@ -12,10 +12,10 @@ export default function TtsAudioBar(props) {
   var audioState = props.audioState || 'idle';
   var audioLabel = props.audioLabel || '';
 
-  var leftLabel = isRtl ? 'Next >' : '< Prev';
-  var rightLabel = isRtl ? '< Prev' : 'Next >';
-  var onLeftClick = isRtl ? props.onNextPage : props.onPrevPage;
-  var onRightClick = isRtl ? props.onPrevPage : props.onNextPage;
+  var leftLabel = '< Prev';
+  var rightLabel = 'Next >';
+  var onLeftClick = props.onPrevPage;
+  var onRightClick = props.onNextPage;
 
   return (
     <div className="be-bottom-bar">

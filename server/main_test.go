@@ -193,3 +193,40 @@ func TestAuthSessionAndQR(t *testing.T) {
 		t.Fatalf("expected session cleared from disk")
 	}
 }
+
+func TestOfflineDictPackParsingAndArabicLookup(t *testing.T) {
+	tmp := t.TempDir()
+	mgr := NewOfflineDictManager(tmp)
+
+	sampleJSON := []byte(`{
+		"v": 1,
+		"id": "ar-en-test",
+		"src": "ar",
+		"tgt": "en",
+		"name": "Test Arabic-English",
+		"source": "Buckwalter",
+		"entries": [
+			["كَتَبَ", [["v.", ["to write", "to record"]]], "", ["يكتب", "كاتب"]],
+			["كِتَاب", [["n.", ["book", "letter"]]], "/ki.taːb/", ["كتب"]]
+		]
+	}`)
+	idx, meta, err := parseDictPackJSON(sampleJSON, DictCatalogPack{ID: "ar-en-test", Src: "ar", Tgt: "en"}, int64(len(sampleJSON)))
+	if err != nil {
+		t.Fatalf("parseDictPackJSON failed: %v", err)
+	}
+	mgr.registry.Installed = []InstalledDictMeta{meta}
+	mgr.registry.ActiveByPair["ar-en"] = meta.ID
+	mgr.loaded[meta.ID] = idx
+
+	// Direct diacritic-stripped + prefix lookup ("والكتاب" -> "كتاب")
+	res, hasDict := mgr.Lookup("والكِتاب", "", "ar", "en")
+	if !hasDict || res == nil || !res.Found || len(res.Senses) == 0 || res.Senses[0].Glosses[0] != "book" {
+		t.Fatalf("expected Arabic prefix match for والكتاب, got hasDict=%v res=%+v", hasDict, res)
+	}
+
+	// Inflected form lookup ("يكتب" -> "كتب")
+	res2, _ := mgr.Lookup("يكتب", "", "ar", "en")
+	if res2 == nil || !res2.Found || res2.Senses[0].Glosses[0] != "to write" {
+		t.Fatalf("expected inflected form match for يكتب, got %+v", res2)
+	}
+}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   lookupDictionary,
+  lookupDictionaryExamples,
   requestAiExplain,
   requestAiForms,
   requestAiFollowUp,
@@ -26,6 +27,10 @@ export default function WordAnalysisPane(props) {
   var _dict = useState({ loading: false, data: null, error: '' });
   var dict = _dict[0];
   var setDict = _dict[1];
+
+  var _exState = useState({ loading: false, list: null, error: '' });
+  var exState = _exState[0];
+  var setExState = _exState[1];
 
   var _ai = useState({ loading: false, text: '', error: '' });
   var ai = _ai[0];
@@ -54,6 +59,7 @@ export default function WordAnalysisPane(props) {
   useEffect(function () {
     setActiveTab(props.initialTab || 'ai');
     setDict({ loading: false, data: null, error: '' });
+    setExState({ loading: false, list: null, error: '' });
     setAi({ loading: false, text: '', error: '' });
     setFollowUps([]);
     setQuestionInput('');
@@ -62,11 +68,16 @@ export default function WordAnalysisPane(props) {
     setConc({ loading: false, hits: null, error: '' });
   }, [target.word, target.lemma, target.srcId, props.initialTab]);
 
+  // Re-run dict lookup immediately if user downloads/switches an offline dictionary
+  useEffect(function () {
+    setDict({ loading: false, data: null, error: '' });
+  }, [props.dictVersion]);
+
   // Lazy-load data for the selected tab
   useEffect(function () {
     if (!target) return;
 
-    if ((activeTab === 'dict' || activeTab === 'examples') && !dict.data && !dict.loading && !dict.error) {
+    if (activeTab === 'dict' && !dict.data && !dict.loading && !dict.error) {
       setDict({ loading: true, data: null, error: '' });
       lookupDictionary(target.word, target.lemma, target.srcLang, target.trgLang)
         .then(function (res) {
@@ -74,6 +85,16 @@ export default function WordAnalysisPane(props) {
         })
         .catch(function (err) {
           setDict({ loading: false, data: null, error: String(err) });
+        });
+    } else if (activeTab === 'examples' && !exState.list && !exState.loading && !exState.error) {
+      setExState({ loading: true, list: null, error: '' });
+      lookupDictionaryExamples(target.word, target.lemma, target.srcLang, target.trgLang)
+        .then(function (res) {
+          var arr = (res && Array.isArray(res.examples)) ? res.examples : [];
+          setExState({ loading: false, list: arr, error: '' });
+        })
+        .catch(function (err) {
+          setExState({ loading: false, list: [], error: String(err) });
         });
     } else if (activeTab === 'ai' && !ai.text && !ai.loading && !ai.error) {
       setAi({ loading: true, text: '', error: '' });
@@ -379,13 +400,13 @@ export default function WordAnalysisPane(props) {
           {activeTab === 'examples' && (
             <div className="card">
               <div className="card-title">
-                Example Sentences ({examplesList.length})
+                Example Sentences ({exState.list ? exState.list.length : 0})
               </div>
-              {dict.loading ? (
+              {exState.loading ? (
                 <div>Fetching example sentences...</div>
-              ) : dict.error ? (
-                <div className="code-block">{dict.error}</div>
-              ) : examplesList.length === 0 ? (
+              ) : exState.error ? (
+                <div className="code-block">{exState.error}</div>
+              ) : !exState.list || exState.list.length === 0 ? (
                 <div>
                   <p style={{ marginTop: 0 }}>No corpus example sentences found for this form.</p>
                   <button
@@ -400,7 +421,7 @@ export default function WordAnalysisPane(props) {
                   </button>
                 </div>
               ) : (
-                examplesList.slice(0, 12).map(function (ex, idx) {
+                exState.list.slice(0, 12).map(function (ex, idx) {
                   return (
                     <div key={idx} className="be-example-row">
                       <div
@@ -434,12 +455,29 @@ export default function WordAnalysisPane(props) {
           {activeTab === 'dict' && (
             <div className="card">
               <div className="card-title">
-                Dictionary {dict.data && dict.data.source ? '(' + dict.data.source + ')' : ''}
+                {dict.data && dict.data.source === 'offline-pack' && dict.data.dictName
+                  ? 'Offline: ' + dict.data.dictName
+                  : ('Dictionary' + (dict.data && dict.data.source ? ' (' + dict.data.source + ')' : ''))}
               </div>
               {dict.loading ? (
                 <div>Searching dictionary...</div>
               ) : dict.error ? (
                 <div className="code-block">{dict.error}</div>
+              ) : dict.data && dict.data.source === 'offline-pack' && Array.isArray(dict.data.senses) && dict.data.senses.length > 0 ? (
+                <div>
+                  <div style={{ marginBottom: '10px', fontSize: '1.08em' }}>
+                    <strong>{dict.data.headword || target.word}</strong>
+                    {dict.data.ipa ? '  ' + dict.data.ipa : ''}
+                  </div>
+                  {dict.data.senses.map(function (s, idx) {
+                    return (
+                      <div key={idx} className="be-example-row">
+                        {s.pos && <span className="badge" style={{ marginRight: '8px' }}>{s.pos}</span>}
+                        <span>{Array.isArray(s.glosses) ? s.glosses.join('; ') : ''}</span>
+                      </div>
+                    );
+                  })}
+                </div>
               ) : (
                 <div>
                   <div style={{ marginBottom: '10px' }}><strong>{dictDef}</strong></div>
@@ -450,6 +488,22 @@ export default function WordAnalysisPane(props) {
                       })}
                     </div>
                   )}
+                </div>
+              )}
+
+              {props.onOpenDictionaries && (
+                <div style={{ marginTop: '14px', paddingTop: '10px', borderTop: '1px solid #999999' }}>
+                  <button
+                    type="button"
+                    className="eink-btn"
+                    onClick={function () {
+                      props.onOpenDictionaries(target.srcLang, target.trgLang);
+                    }}
+                  >
+                    {dict.data && dict.data.hasOfflineForPair
+                      ? 'Switch / Manage Offline Dictionaries'
+                      : 'Download Offline Dictionary'}
+                  </button>
                 </div>
               )}
             </div>

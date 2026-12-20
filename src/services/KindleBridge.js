@@ -191,6 +191,35 @@ export function lookupDictionary(word, lemma, srcLang, tgtLang) {
   return apiRequest('GET', '/api/dict/lookup' + q);
 }
 
+export function lookupDictionaryExamples(word, lemma, srcLang, tgtLang) {
+  var q = '?word=' + encodeURIComponent(word || '') +
+    '&lemma=' + encodeURIComponent(lemma || '') +
+    '&src=' + encodeURIComponent(srcLang || 'de') +
+    '&tgt=' + encodeURIComponent(tgtLang || 'en') +
+    '&examplesOnly=1';
+  return apiRequest('GET', '/api/dict/lookup' + q);
+}
+
+export function fetchDictCatalog(refresh) {
+  return apiRequest('GET', '/api/dict/catalog' + (refresh ? '?refresh=1' : ''));
+}
+
+export function fetchInstalledDicts() {
+  return apiRequest('GET', '/api/dict/installed');
+}
+
+export function downloadOfflineDict(pack) {
+  return apiRequest('POST', '/api/dict/download', pack);
+}
+
+export function setActiveOfflineDict(dictId, src, tgt) {
+  return apiRequest('POST', '/api/dict/active', { dictId: dictId, src: src || '', tgt: tgt || '' });
+}
+
+export function removeOfflineDict(dictId) {
+  return apiRequest('POST', '/api/dict/remove', { dictId: dictId });
+}
+
 export function fetchConcordance(bookId, word, lemma) {
   var q = '?word=' + encodeURIComponent(word || '') + '&lemma=' + encodeURIComponent(lemma || '');
   return apiRequest('GET', '/api/books/' + encodeURIComponent(bookId) + '/concordance' + q);
