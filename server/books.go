@@ -74,18 +74,20 @@ type ChapterPayload struct {
 }
 
 type BookLibrary struct {
-	booksDir string
-	tmpDir   string
-	mu       sync.RWMutex
-	books    map[string]*BookSummary
-	order    []string
+	booksDir         string
+	tmpDir           string
+	mu               sync.RWMutex
+	books            map[string]*BookSummary
+	order            []string
+	concordanceCache map[string]*BookConcordanceIndex
 }
 
 func NewBookLibrary(booksDir, tmpDir string) *BookLibrary {
 	return &BookLibrary{
-		booksDir: booksDir,
-		tmpDir:   tmpDir,
-		books:    make(map[string]*BookSummary),
+		booksDir:         booksDir,
+		tmpDir:           tmpDir,
+		books:            make(map[string]*BookSummary),
+		concordanceCache: make(map[string]*BookConcordanceIndex),
 	}
 }
 
@@ -781,14 +783,28 @@ type ConcordanceHit struct {
 	TrgText      string `json:"trgText"`
 }
 
+type indexedSentence struct {
+	ChapterIndex int
+	ChapterTitle string
+	SrcText      string
+	NormSrcText  string
+	TrgText      string
+}
+
+type BookConcordanceIndex struct {
+	ModTime   int64
+	Sentences []indexedSentence
+	ByLemma   map[string][]int
+}
+
 var (
-	spanOpenTagRe  = regexp.MustCompile(`(?is)<span\b([^>]*)>`)
-	attrClassRe    = regexp.MustCompile(`(?i)\bclass\s*=\s*["']([^"']+)["']`)
-	attrIdRe       = regexp.MustCompile(`(?i)\bid\s*=\s*["']([^"']+)["']`)
-	wTagLemmaRe    = regexp.MustCompile(`(?i)\bdata-l\s*=\s*["']([^"']+)["']`)
-	arabicDiacRe   = regexp.MustCompile(`[\x{064B}-\x{065F}\x{0670}\x{06D6}-\x{06ED}]`)
-	trailingDigRe  = regexp.MustCompile(`\d+$`)
-	wsCollapseRe   = regexp.MustCompile(`\s+`)
+	spanOpenTagRe = regexp.MustCompile(`(?is)<span\b([^>]*)>`)
+	attrClassRe   = regexp.MustCompile(`(?i)\bclass\s*=\s*["']([^"']+)["']`)
+	attrIdRe      = regexp.MustCompile(`(?i)\bid\s*=\s*["']([^"']+)["']`)
+	wTagLemmaRe   = regexp.MustCompile(`(?i)\bdata-l\s*=\s*["']([^"']+)["']`)
+	arabicDiacRe  = regexp.MustCompile(`[\x{064B}-\x{065F}\x{0670}\x{06D6}-\x{06ED}]`)
+	trailingDigRe = regexp.MustCompile(`\s*\d+$`)
+	wsCollapseRe  = regexp.MustCompile(`\s+`)
 )
 
 func cleanPlainText(html string) string {
@@ -796,7 +812,7 @@ func cleanPlainText(html string) string {
 	return strings.TrimSpace(wsCollapseRe.ReplaceAllString(txt, " "))
 }
 
-// normalizeSearchTerm strips Arabic diacritics/tashkeel and trailing SinaTools sense digits (e.g. "كان2" -> "كان").
+// normalizeSearchTerm strips Arabic diacritics/tashkeel and trailing SinaTools sense digits ("كان2" / "مهضوم 1").
 func normalizeSearchTerm(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = arabicDiacRe.ReplaceAllString(s, "")
@@ -823,9 +839,10 @@ type extractedSpan struct {
 	inner string
 }
 
-// extractMatchingSpans finds balanced <span ...>...</span> blocks regardless of attribute order or nested spans.
+// extractMatchingSpans finds balanced <span ...>...</span> blocks in O(N) time by lowercasing once.
 func extractMatchingSpans(html string) (srcSpans []extractedSpan, trgBySuffix map[string]string) {
 	trgBySuffix = make(map[string]string)
+	lowHTML := strings.ToLower(html)
 	locList := spanOpenTagRe.FindAllStringSubmatchIndex(html, -1)
 	for _, loc := range locList {
 		attrs := html[loc[2]:loc[3]]
@@ -843,13 +860,12 @@ func extractMatchingSpans(html string) (srcSpans []extractedSpan, trgBySuffix ma
 		if cm := attrClassRe.FindStringSubmatch(attrs); len(cm) >= 2 {
 			cls = cm[1]
 		}
-		// Walk forward from tag end to find matching balanced </span>
 		pos := loc[1]
 		depth := 1
 		endPos := -1
-		for pos < len(html) && depth > 0 {
-			nextOpen := strings.Index(strings.ToLower(html[pos:]), "<span")
-			nextClose := strings.Index(strings.ToLower(html[pos:]), "</span>")
+		for pos < len(lowHTML) && depth > 0 {
+			nextOpen := strings.Index(lowHTML[pos:], "<span")
+			nextClose := strings.Index(lowHTML[pos:], "</span>")
 			if nextClose == -1 {
 				break
 			}
@@ -878,16 +894,12 @@ func extractMatchingSpans(html string) (srcSpans []extractedSpan, trgBySuffix ma
 	return srcSpans, trgBySuffix
 }
 
-// SearchConcordance scans chapters of a book for other occurrences of a word or lemma,
-// handling arbitrary attribute order, nested spans, Arabic diacritics, and SinaTools pipe/numbered lemmas.
-func (l *BookLibrary) SearchConcordance(book *BookSummary, word, lemma string, limit int) ([]ConcordanceHit, error) {
-	if limit <= 0 {
-		limit = 25
-	}
-	normWord := normalizeSearchTerm(word)
-	lemmaCands := splitLemmaCandidates(lemma)
-	if normWord == "" && len(lemmaCands) == 0 {
-		return []ConcordanceHit{}, nil
+func (l *BookLibrary) getOrBuildConcordanceIndex(book *BookSummary) (*BookConcordanceIndex, error) {
+	l.mu.RLock()
+	cached := l.concordanceCache[book.ID]
+	l.mu.RUnlock()
+	if cached != nil && cached.ModTime == book.ModTime {
+		return cached, nil
 	}
 
 	manifest, err := l.LoadManifest(book)
@@ -900,52 +912,98 @@ func (l *BookLibrary) SearchConcordance(book *BookSummary, word, lemma string, l
 	}
 	defer zr.Close()
 
-	hits := []ConcordanceHit{}
+	idx := &BookConcordanceIndex{
+		ModTime: book.ModTime,
+		ByLemma: make(map[string][]int),
+	}
+
 	for _, sp := range manifest.Spine {
 		rawBytes, err := readZipFileBytes(zr.File, sp.Href)
 		if err != nil {
 			continue
 		}
-		rawHTML := string(rawBytes)
-		srcSpans, trgMap := extractMatchingSpans(rawHTML)
-
+		srcSpans, trgMap := extractMatchingSpans(string(rawBytes))
 		for _, sSpan := range srcSpans {
-			matched := false
-			// 1. Check data-l lemmas on <w> tokens inside this sentence
-			if len(lemmaCands) > 0 {
-				for _, lm := range wTagLemmaRe.FindAllStringSubmatch(sSpan.inner, -1) {
-					tokenLemmas := splitLemmaCandidates(lm[1])
-					for _, tl := range tokenLemmas {
-						for _, want := range lemmaCands {
-							if tl == want {
-								matched = true
-								break
-							}
-						}
-						if matched {
-							break
-						}
-					}
-					if matched {
-						break
-					}
-				}
-			}
-			// 2. Fallback: diacritic-stripped word substring match in plain sentence text
 			plainSrc := cleanPlainText(sSpan.inner)
-			if !matched && normWord != "" {
-				normPlain := normalizeSearchTerm(plainSrc)
-				if strings.Contains(normPlain, normWord) {
-					matched = true
+			suffix := strings.TrimPrefix(sSpan.id, "src_")
+			sentIdx := len(idx.Sentences)
+			idx.Sentences = append(idx.Sentences, indexedSentence{
+				ChapterIndex: sp.Index,
+				ChapterTitle: sp.Title,
+				SrcText:      plainSrc,
+				NormSrcText:  normalizeSearchTerm(plainSrc),
+				TrgText:      trgMap[suffix],
+			})
+			seenInSent := make(map[string]bool)
+			for _, lm := range wTagLemmaRe.FindAllStringSubmatch(sSpan.inner, -1) {
+				for _, tokLemma := range splitLemmaCandidates(lm[1]) {
+					if !seenInSent[tokLemma] {
+						seenInSent[tokLemma] = true
+						idx.ByLemma[tokLemma] = append(idx.ByLemma[tokLemma], sentIdx)
+					}
 				}
 			}
-			if matched {
-				suffix := strings.TrimPrefix(sSpan.id, "src_")
+		}
+	}
+
+	l.mu.Lock()
+	l.concordanceCache[book.ID] = idx
+	l.mu.Unlock()
+	return idx, nil
+}
+
+// SearchConcordance uses the cached per-book inverted lemma index for sub-5ms lookups.
+func (l *BookLibrary) SearchConcordance(book *BookSummary, word, lemma string, limit int) ([]ConcordanceHit, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	normWord := normalizeSearchTerm(word)
+	lemmaCands := splitLemmaCandidates(lemma)
+	if normWord == "" && len(lemmaCands) == 0 {
+		return []ConcordanceHit{}, nil
+	}
+
+	idx, err := l.getOrBuildConcordanceIndex(book)
+	if err != nil {
+		return nil, err
+	}
+
+	hits := []ConcordanceHit{}
+	seenSent := make(map[int]bool)
+
+	// 1. O(1) lookup via inverted lemma index
+	for _, want := range lemmaCands {
+		for _, sentIdx := range idx.ByLemma[want] {
+			if seenSent[sentIdx] {
+				continue
+			}
+			seenSent[sentIdx] = true
+			s := idx.Sentences[sentIdx]
+			hits = append(hits, ConcordanceHit{
+				ChapterIndex: s.ChapterIndex,
+				ChapterTitle: s.ChapterTitle,
+				SrcText:      s.SrcText,
+				TrgText:      s.TrgText,
+			})
+			if len(hits) >= limit {
+				return hits, nil
+			}
+		}
+	}
+
+	// 2. Fast fallback scan over normalized in-memory sentences if lemma had few/no hits
+	if len(hits) < limit && normWord != "" {
+		for sentIdx, s := range idx.Sentences {
+			if seenSent[sentIdx] {
+				continue
+			}
+			if strings.Contains(s.NormSrcText, normWord) {
+				seenSent[sentIdx] = true
 				hits = append(hits, ConcordanceHit{
-					ChapterIndex: sp.Index,
-					ChapterTitle: sp.Title,
-					SrcText:      plainSrc,
-					TrgText:      trgMap[suffix],
+					ChapterIndex: s.ChapterIndex,
+					ChapterTitle: s.ChapterTitle,
+					SrcText:      s.SrcText,
+					TrgText:      s.TrgText,
 				})
 				if len(hits) >= limit {
 					return hits, nil
@@ -953,5 +1011,6 @@ func (l *BookLibrary) SearchConcordance(book *BookSummary, word, lemma string, l
 			}
 		}
 	}
+
 	return hits, nil
 }

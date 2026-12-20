@@ -104,6 +104,9 @@ func TestArabicConcordanceNormalization(t *testing.T) {
 	if normalizeSearchTerm("كان2") != "كان" {
 		t.Fatalf("sense digit strip failed: %q", normalizeSearchTerm("كان2"))
 	}
+	if normalizeSearchTerm("مهضوم 1") != "مهضوم" {
+		t.Fatalf("spaced sense digit strip failed: %q", normalizeSearchTerm("مهضوم 1"))
+	}
 	cands := splitLemmaCandidates("أحس | أحس ب")
 	if len(cands) != 2 || cands[0] != "أحس" || cands[1] != "أحس ب" {
 		t.Fatalf("pipe lemma split failed: %+v", cands)

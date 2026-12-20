@@ -8,6 +8,15 @@
   box-sizing: border-box;
   -webkit-box-sizing: border-box;
   -webkit-tap-highlight-color: rgba(0, 0, 0, 0.14);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 html,
@@ -501,14 +510,27 @@ body.dark-mode .be-reader-root.be-interlinear .be-reader-content .trans {
   cursor: pointer;
 }
 
+.be-reader-content w.be-selected-word {
+  background: #000000;
+  color: #ffffff;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+body.dark-mode .be-reader-content w.be-selected-word {
+  background: #ffffff;
+  color: #000000;
+}
+
 .be-reader-content .reading-active {
-  background: #dddddd;
-  border-bottom: 3px solid #000000;
+  background: #d8d8d8;
+  border-bottom: 4px solid #000000;
+  padding-bottom: 1px;
 }
 
 body.dark-mode .be-reader-content .reading-active {
-  background: #333333;
-  border-bottom: 3px solid #ffffff;
+  background: #3a3a3a;
+  border-bottom: 4px solid #ffffff;
 }
 
 .be-reader-content a[data-footnote],
