@@ -236,3 +236,26 @@ export function loadState(key) {
 export function saveState(key, data) {
   return apiRequest('POST', '/api/state/' + encodeURIComponent(key), data);
 }
+
+export function fetchAuthStatus(refresh) {
+  return apiRequest('GET', '/api/auth/status' + (refresh ? '?refresh=1' : ''));
+}
+
+export function startDeviceAuth() {
+  return apiRequest('POST', '/api/auth/device/start', {});
+}
+
+export function pollDeviceAuth() {
+  return apiRequest('POST', '/api/auth/device/poll', {});
+}
+
+export function loginWithEmail(email, password) {
+  return apiRequest('POST', '/api/auth/login', {
+    email: email || '',
+    password: password || '',
+  });
+}
+
+export function logoutAccount() {
+  return apiRequest('POST', '/api/auth/logout', {});
+}

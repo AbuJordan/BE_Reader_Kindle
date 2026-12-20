@@ -30,6 +30,7 @@ type Server struct {
 	startedAt   time.Time
 	library     *BookLibrary
 	audio       *NativeAudioController
+	auth        *AuthManager
 }
 
 func defaultPaths() (booksDir, dataDir, tmpDir, reportFile string) {
@@ -76,6 +77,7 @@ func main() {
 		startedAt:   time.Now(),
 		library:     NewBookLibrary(*booksDir, *tmpDir),
 		audio:       NewNativeAudioController(),
+		auth:        NewAuthManager(*dataDir),
 	}
 
 	_, _ = srv.library.Scan()
@@ -83,6 +85,12 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", srv.handleHealth)
 	mux.HandleFunc("/api/client-error", srv.handleClientError)
+	mux.HandleFunc("/api/auth/status", srv.handleAuthStatus)
+	mux.HandleFunc("/api/auth/device/start", srv.handleAuthDeviceStart)
+	mux.HandleFunc("/api/auth/device/poll", srv.handleAuthDevicePoll)
+	mux.HandleFunc("/api/auth/qr.png", srv.handleAuthQRImage)
+	mux.HandleFunc("/api/auth/login", srv.handleAuthLoginEmail)
+	mux.HandleFunc("/api/auth/logout", srv.handleAuthLogout)
 	mux.HandleFunc("/api/probe/system", srv.handleProbeSystem)
 	mux.HandleFunc("/api/probe/report", srv.handleProbeReport)
 	mux.HandleFunc("/api/probe/tone.wav", srv.handleProbeToneWAV)

@@ -157,3 +157,39 @@ func TestHealthAndProbeReport(t *testing.T) {
 		t.Fatalf("tone status=%d ct=%s", rec3.Code, rec3.Header().Get("Content-Type"))
 	}
 }
+
+func TestAuthSessionAndQR(t *testing.T) {
+	tmp := t.TempDir()
+	am := NewAuthManager(tmp)
+	if am.GetSession() != nil {
+		t.Fatalf("expected nil session initially")
+	}
+	if err := am.SaveSession("test-jwt-token", AuthUser{ID: "u1", Email: "reader@example.com", FullName: "Test Reader"}); err != nil {
+		t.Fatalf("SaveSession failed: %v", err)
+	}
+	// Reload from disk to verify persistence
+	am2 := NewAuthManager(tmp)
+	sess := am2.GetSession()
+	if sess == nil || sess.Token != "test-jwt-token" || sess.User.Email != "reader@example.com" {
+		t.Fatalf("reloaded session mismatch: %+v", sess)
+	}
+
+	srv := &Server{dataDir: tmp, auth: am2}
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/qr.png?url=https://reader.bilingualedition.com/link?code=ABCD-EFGH", nil)
+	rec := httptest.NewRecorder()
+	srv.handleAuthQRImage(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("QR handler failed: status=%d ct=%s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	pngBytes := rec.Body.Bytes()
+	if len(pngBytes) < 100 || string(pngBytes[:4]) != "\x89PNG" {
+		t.Fatalf("invalid PNG output len=%d", len(pngBytes))
+	}
+
+	if err := am2.ClearSession(); err != nil {
+		t.Fatalf("ClearSession failed: %v", err)
+	}
+	if NewAuthManager(tmp).GetSession() != nil {
+		t.Fatalf("expected session cleared from disk")
+	}
+}

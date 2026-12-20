@@ -1103,6 +1103,7 @@ export default function Reader(props) {
         initialTab={wordAnalysisTab}
         isStarred={isCurrentWordStarred()}
         onToggleStar={handleToggleStar}
+        onOpenAccount={props.onOpenAccount}
         onClose={function () {
           setWordAnalysisTarget(null);
           if (!card) setSelectedWordId('');
@@ -1131,6 +1132,11 @@ export default function Reader(props) {
       <ReaderSettingsModal
         isOpen={isSettingsOpen}
         settings={settings}
+        authStatus={props.authStatus}
+        onOpenAccount={function () {
+          setIsSettingsOpen(false);
+          if (props.onOpenAccount) props.onOpenAccount();
+        }}
         onClose={function () { setIsSettingsOpen(false); }}
         onUpdateSetting={onUpdateSetting}
         onManualRefresh={triggerGhostClearFlash}

@@ -3,6 +3,7 @@ import ProbeView from './components/ProbeView';
 import Library from './components/Library';
 import Reader from './components/Reader';
 import WordHistory from './components/WordHistory';
+import AccountModal, { formatCreditUsd } from './components/AccountModal';
 import { getDefaultReaderSettings } from './reader/constants';
 import {
   configureKindleChrome,
@@ -10,6 +11,7 @@ import {
   isKindleMesquite,
   fetchHealth,
   fetchBooks,
+  fetchAuthStatus,
   loadState,
   saveState,
 } from './services/KindleBridge';
@@ -75,6 +77,14 @@ export default function App() {
   var wordHistory = _words[0];
   var setWordHistory = _words[1];
 
+  var _authStatus = useState(null);
+  var authStatus = _authStatus[0];
+  var setAuthStatus = _authStatus[1];
+
+  var _accountOpen = useState(false);
+  var accountOpen = _accountOpen[0];
+  var setAccountOpen = _accountOpen[1];
+
   function loadLibrary() {
     setLoading(true);
     setError('');
@@ -127,6 +137,12 @@ export default function App() {
         if (saved && Array.isArray(saved.items)) {
           setWordHistory(saved.items);
         }
+      })
+      .catch(function () {});
+
+    fetchAuthStatus(false)
+      .then(function (st) {
+        if (st) setAuthStatus(st);
       })
       .catch(function () {});
   }, []);
@@ -184,24 +200,41 @@ export default function App() {
     });
   }
 
+  var accountBtnLabel = 'Sign In';
+  if (authStatus && authStatus.authenticated) {
+    accountBtnLabel = authStatus.aiCredit
+      ? 'Account (' + formatCreditUsd(authStatus.aiCredit.balance_usd) + ')'
+      : 'Account';
+  }
+
   // Full-screen Reader View when a book is open
   if (activeBook) {
     return (
-      <Reader
-        book={activeBook}
-        settings={settings}
-        onUpdateSetting={handleUpdateSetting}
-        wordHistory={wordHistory}
-        onSaveWordItem={handleToggleSaveWord}
-        onBackToLibrary={function () {
-          setActiveBook(null);
-          setActiveTab('library');
-        }}
-        onOpenWordHistory={function () {
-          setActiveBook(null);
-          setActiveTab('words');
-        }}
-      />
+      <div>
+        <Reader
+          book={activeBook}
+          settings={settings}
+          authStatus={authStatus}
+          onOpenAccount={function () { setAccountOpen(true); }}
+          onUpdateSetting={handleUpdateSetting}
+          wordHistory={wordHistory}
+          onSaveWordItem={handleToggleSaveWord}
+          onBackToLibrary={function () {
+            setActiveBook(null);
+            setActiveTab('library');
+          }}
+          onOpenWordHistory={function () {
+            setActiveBook(null);
+            setActiveTab('words');
+          }}
+        />
+        <AccountModal
+          isOpen={accountOpen}
+          authStatus={authStatus}
+          onAuthChanged={function (next) { setAuthStatus(next); }}
+          onClose={function () { setAccountOpen(false); }}
+        />
+      </div>
     );
   }
 
@@ -225,6 +258,13 @@ export default function App() {
             onClick={function () { setActiveTab('words'); }}
           >
             Words ({wordHistory.length})
+          </button>
+          <button
+            type="button"
+            className={'eink-btn' + (authStatus && authStatus.authenticated ? ' primary' : '')}
+            onClick={function () { setAccountOpen(true); }}
+          >
+            {accountBtnLabel}
           </button>
           <button
             type="button"
@@ -262,6 +302,13 @@ export default function App() {
           />
         )}
       </div>
+
+      <AccountModal
+        isOpen={accountOpen}
+        authStatus={authStatus}
+        onAuthChanged={function (next) { setAuthStatus(next); }}
+        onClose={function () { setAccountOpen(false); }}
+      />
     </div>
   );
 }

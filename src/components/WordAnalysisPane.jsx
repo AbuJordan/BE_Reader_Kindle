@@ -244,7 +244,16 @@ export default function WordAnalysisPane(props) {
                 {ai.loading ? (
                   <div>Analyzing word in context...</div>
                 ) : ai.error ? (
-                  <div className="code-block">{ai.error}</div>
+                  <div>
+                    <div className="code-block">{ai.error}</div>
+                    {props.onOpenAccount && (ai.error.indexOf('AUTH_REQUIRED') !== -1 || ai.error.indexOf('AI_CREDIT_EXHAUSTED') !== -1) && (
+                      <div style={{ marginTop: '10px' }}>
+                        <button type="button" className="eink-btn primary" onClick={props.onOpenAccount}>
+                          Sign In / Account (Phone QR)
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <div style={{ whiteSpace: 'pre-wrap' }}>{ai.text}</div>
                 )}

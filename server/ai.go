@@ -67,9 +67,11 @@ func loadAIConfig(dataDir string) AIConfig {
 
 func (s *Server) callOpenRouterMessages(messages []map[string]string, maxTokens int) (string, error) {
 	cfg := loadAIConfig(s.dataDir)
-	if cfg.APIKey == "" {
-		return "", fmt.Errorf("OpenRouter API key not configured (.env missing)")
+	var sess *AuthSession
+	if s.auth != nil {
+		sess = s.auth.GetSession()
 	}
+
 	if maxTokens <= 0 {
 		maxTokens = 350
 	}
@@ -82,25 +84,50 @@ func (s *Server) callOpenRouterMessages(messages []map[string]string, maxTokens 
 	}
 	bodyBytes, _ := json.Marshal(payload)
 
-	req, err := http.NewRequest(http.MethodPost, "https://openrouter.ai/api/v1/chat/completions", bytes.NewReader(bodyBytes))
+	var endpoint string
+	var authHeader string
+	usingAccount := false
+
+	if sess != nil && sess.Token != "" {
+		usingAccount = true
+		endpoint = storeAPIBaseURL + "/api/ai/chat/completions"
+		authHeader = "Bearer " + sess.Token
+	} else if cfg.APIKey != "" {
+		endpoint = "https://openrouter.ai/api/v1/chat/completions"
+		authHeader = "Bearer " + cfg.APIKey
+	} else {
+		return "", fmt.Errorf("AUTH_REQUIRED: Sign in with your phone (QR code) to use AI analysis with your account credits")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	req.Header.Set("Authorization", authHeader)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", kindleUserAgent)
 	req.Header.Set("HTTP-Referer", "https://bilingualedition.com")
 	req.Header.Set("X-Title", "Bilingual Edition Reader (Kindle)")
 
 	client := &http.Client{Timeout: 25 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("network/Wi-Fi error calling OpenRouter: %w", err)
+		return "", fmt.Errorf("network/Wi-Fi error calling AI service: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if resp.StatusCode == http.StatusPaymentRequired {
+		if usingAccount && s.auth != nil {
+			go func() { _, _ = s.auth.FetchAICredit(true) }()
+		}
+		return "", fmt.Errorf("AI_CREDIT_EXHAUSTED: Your AI Credit balance is $0.00. Top up on your phone at reader.bilingualedition.com")
+	}
+	if resp.StatusCode == http.StatusUnauthorized && usingAccount {
+		return "", fmt.Errorf("AUTH_REQUIRED: Your session expired. Please sign in again via QR code")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("OpenRouter HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+		return "", fmt.Errorf("AI HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
 
 	var parsed struct {
@@ -116,6 +143,10 @@ func (s *Server) callOpenRouterMessages(messages []map[string]string, maxTokens 
 	if len(parsed.Choices) == 0 {
 		return "", fmt.Errorf("empty AI response")
 	}
+
+	if usingAccount && s.auth != nil {
+		go func() { _, _ = s.auth.FetchAICredit(true) }()
+	}
 	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
 }
 
@@ -128,9 +159,18 @@ func (s *Server) callOpenRouter(systemPrompt, userPrompt string, maxTokens int) 
 
 func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := loadAIConfig(s.dataDir)
+	authenticated := s.auth != nil && s.auth.GetSession() != nil
+	source := "none"
+	if authenticated {
+		source = "account"
+	} else if cfg.APIKey != "" {
+		source = "byok"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"configured": cfg.APIKey != "",
-		"model":      cfg.Model,
+		"configured":    source != "none",
+		"authenticated": authenticated,
+		"source":        source,
+		"model":         cfg.Model,
 	})
 }
 

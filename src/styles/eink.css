@@ -942,3 +942,51 @@ body.dark-mode .be-eink-input {
   font-weight: 700;
   text-decoration: underline;
 }
+
+/* Account & QR Code Pairing Modal */
+.be-qr-box {
+  text-align: center;
+  padding: 14px;
+  border: 2px solid #000000;
+  background: #ffffff;
+  color: #000000;
+}
+
+body.ppi-high .be-qr-box {
+  padding: 20px;
+  border-width: 3px;
+}
+
+body.dark-mode .be-qr-box {
+  border-color: #ffffff;
+  background: #ffffff;
+  color: #000000;
+}
+
+.be-qr-img {
+  display: block;
+  margin: 0 auto;
+  width: 240px;
+  height: 240px;
+  background: #ffffff;
+  border: 2px solid #000000;
+}
+
+body.ppi-high .be-qr-img {
+  width: 340px;
+  height: 340px;
+}
+
+.be-qr-code-text {
+  margin-top: 12px;
+  font-family: "Courier New", Courier, monospace;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  color: #000000;
+}
+
+body.ppi-high .be-qr-code-text {
+  font-size: 40px;
+  letter-spacing: 6px;
+}

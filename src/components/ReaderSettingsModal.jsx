@@ -1,5 +1,6 @@
 import React from 'react';
 import { FONT_CHOICES } from '../reader/constants';
+import { formatCreditUsd } from './AccountModal';
 
 export default function ReaderSettingsModal(props) {
   if (!props.isOpen) return null;
@@ -30,6 +31,26 @@ export default function ReaderSettingsModal(props) {
         </div>
 
         <div className="be-modal-scroll">
+          {/* Account & AI Credit */}
+          {props.onOpenAccount && (
+            <div className="be-setting-block">
+              <div className="be-setting-label">
+                Account:{' '}
+                {props.authStatus && props.authStatus.authenticated && props.authStatus.user
+                  ? props.authStatus.user.email +
+                    (props.authStatus.aiCredit ? ' (' + formatCreditUsd(props.authStatus.aiCredit.balance_usd) + ' AI Credit)' : '')
+                  : 'Not signed in'}
+              </div>
+              <button
+                type="button"
+                className="eink-btn primary"
+                onClick={props.onOpenAccount}
+              >
+                {props.authStatus && props.authStatus.authenticated ? 'Manage Account & Credits' : 'Sign In via Phone QR'}
+              </button>
+            </div>
+          )}
+
           {/* Font Size Arrow Stepper */}
           <div className="be-setting-block">
             <div className="be-setting-label">Font Size ({s.fontSizePx} px)</div>
