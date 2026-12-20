@@ -857,3 +857,66 @@ body.ppi-high .be-word-term {
 .be-word-trans {
   font-style: italic;
 }
+
+/* Word Analysis Pane: Examples, Follow-Up Q&A & E-Ink Text Input */
+.be-followup-q {
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-weight: 700;
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #888888;
+}
+
+.be-followup-a {
+  line-height: 1.5;
+}
+
+.be-followup-form-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.be-eink-input {
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 12px;
+  border: 2px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  font-family: "Amazon Ember", Helvetica, Arial, sans-serif;
+  font-size: 16px;
+}
+
+body.ppi-high .be-eink-input {
+  min-height: 64px;
+  padding: 12px 16px;
+  border-width: 3px;
+  font-size: 24px;
+}
+
+body.dark-mode .be-eink-input {
+  background: #000000;
+  color: #ffffff;
+  border-color: #ffffff;
+}
+
+.be-example-row {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #888888;
+}
+
+.be-example-src {
+  margin-bottom: 4px;
+}
+
+.be-example-trg {
+  font-style: italic;
+}
+
+.be-example-src em,
+.be-example-trg em {
+  font-style: normal;
+  font-weight: 700;
+  text-decoration: underline;
+}

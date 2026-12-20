@@ -204,6 +204,14 @@ export function requestAiTranslate(payload) {
   return apiRequest('POST', '/api/ai/translate', payload);
 }
 
+export function requestAiForms(payload) {
+  return apiRequest('POST', '/api/ai/forms', payload);
+}
+
+export function requestAiFollowUp(payload) {
+  return apiRequest('POST', '/api/ai/followup', payload);
+}
+
 export function playNativeAudio(bookId, bundlePath, trackId, startSec) {
   return apiRequest('POST', '/api/audio/play', {
     bookId: bookId,

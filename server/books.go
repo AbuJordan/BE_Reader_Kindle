@@ -782,8 +782,12 @@ type ConcordanceHit struct {
 }
 
 var (
-	srcSpanBlockRe = regexp.MustCompile(`(?is)<span\b[^>]*class=["'][^"']*\bsrc\b[^"']*["'][^>]*\bid=["']src_([^"']+)["'][^>]*>(.*?)</span>`)
-	trgSpanBlockRe = regexp.MustCompile(`(?is)<span\b[^>]*\bid=["']trg_([^"']+)["'][^>]*>(.*?)</span>`)
+	spanOpenTagRe  = regexp.MustCompile(`(?is)<span\b([^>]*)>`)
+	attrClassRe    = regexp.MustCompile(`(?i)\bclass\s*=\s*["']([^"']+)["']`)
+	attrIdRe       = regexp.MustCompile(`(?i)\bid\s*=\s*["']([^"']+)["']`)
+	wTagLemmaRe    = regexp.MustCompile(`(?i)\bdata-l\s*=\s*["']([^"']+)["']`)
+	arabicDiacRe   = regexp.MustCompile(`[\x{064B}-\x{065F}\x{0670}\x{06D6}-\x{06ED}]`)
+	trailingDigRe  = regexp.MustCompile(`\d+$`)
 	wsCollapseRe   = regexp.MustCompile(`\s+`)
 )
 
@@ -792,14 +796,97 @@ func cleanPlainText(html string) string {
 	return strings.TrimSpace(wsCollapseRe.ReplaceAllString(txt, " "))
 }
 
-// SearchConcordance scans chapters of a book for other occurrences of a word or lemma.
+// normalizeSearchTerm strips Arabic diacritics/tashkeel and trailing SinaTools sense digits (e.g. "كان2" -> "كان").
+func normalizeSearchTerm(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = arabicDiacRe.ReplaceAllString(s, "")
+	s = trailingDigRe.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
+
+func splitLemmaCandidates(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(raw, "|") {
+		norm := normalizeSearchTerm(part)
+		if norm != "" && !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+type extractedSpan struct {
+	id    string
+	class string
+	inner string
+}
+
+// extractMatchingSpans finds balanced <span ...>...</span> blocks regardless of attribute order or nested spans.
+func extractMatchingSpans(html string) (srcSpans []extractedSpan, trgBySuffix map[string]string) {
+	trgBySuffix = make(map[string]string)
+	locList := spanOpenTagRe.FindAllStringSubmatchIndex(html, -1)
+	for _, loc := range locList {
+		attrs := html[loc[2]:loc[3]]
+		idM := attrIdRe.FindStringSubmatch(attrs)
+		if len(idM) < 2 {
+			continue
+		}
+		idVal := idM[1]
+		isSrc := strings.HasPrefix(idVal, "src_")
+		isTrg := strings.HasPrefix(idVal, "trg_")
+		if !isSrc && !isTrg {
+			continue
+		}
+		cls := ""
+		if cm := attrClassRe.FindStringSubmatch(attrs); len(cm) >= 2 {
+			cls = cm[1]
+		}
+		// Walk forward from tag end to find matching balanced </span>
+		pos := loc[1]
+		depth := 1
+		endPos := -1
+		for pos < len(html) && depth > 0 {
+			nextOpen := strings.Index(strings.ToLower(html[pos:]), "<span")
+			nextClose := strings.Index(strings.ToLower(html[pos:]), "</span>")
+			if nextClose == -1 {
+				break
+			}
+			if nextOpen != -1 && nextOpen < nextClose {
+				depth++
+				pos += nextOpen + 5
+			} else {
+				depth--
+				if depth == 0 {
+					endPos = pos + nextClose
+					break
+				}
+				pos += nextClose + 7
+			}
+		}
+		if endPos == -1 {
+			continue
+		}
+		inner := html[loc[1]:endPos]
+		if isSrc {
+			srcSpans = append(srcSpans, extractedSpan{id: idVal, class: cls, inner: inner})
+		} else if isTrg {
+			trgBySuffix[strings.TrimPrefix(idVal, "trg_")] = cleanPlainText(inner)
+		}
+	}
+	return srcSpans, trgBySuffix
+}
+
+// SearchConcordance scans chapters of a book for other occurrences of a word or lemma,
+// handling arbitrary attribute order, nested spans, Arabic diacritics, and SinaTools pipe/numbered lemmas.
 func (l *BookLibrary) SearchConcordance(book *BookSummary, word, lemma string, limit int) ([]ConcordanceHit, error) {
 	if limit <= 0 {
-		limit = 20
+		limit = 25
 	}
-	needleWord := strings.ToLower(strings.TrimSpace(word))
-	needleLemma := strings.ToLower(strings.TrimSpace(lemma))
-	if needleWord == "" && needleLemma == "" {
+	normWord := normalizeSearchTerm(word)
+	lemmaCands := splitLemmaCandidates(lemma)
+	if normWord == "" && len(lemmaCands) == 0 {
 		return []ConcordanceHit{}, nil
 	}
 
@@ -820,33 +907,44 @@ func (l *BookLibrary) SearchConcordance(book *BookSummary, word, lemma string, l
 			continue
 		}
 		rawHTML := string(rawBytes)
-		lowHTML := strings.ToLower(rawHTML)
-		if (needleLemma == "" || !strings.Contains(lowHTML, needleLemma)) &&
-			(needleWord == "" || !strings.Contains(lowHTML, needleWord)) {
-			continue
-		}
+		srcSpans, trgMap := extractMatchingSpans(rawHTML)
 
-		// Index translations by suffix ID
-		trgMap := make(map[string]string)
-		for _, tm := range trgSpanBlockRe.FindAllStringSubmatch(rawHTML, -1) {
-			trgMap[tm[1]] = cleanPlainText(tm[2])
-		}
-
-		for _, sm := range srcSpanBlockRe.FindAllStringSubmatch(rawHTML, -1) {
-			suffix := sm[1]
-			inner := sm[2]
-			lowInner := strings.ToLower(inner)
+		for _, sSpan := range srcSpans {
 			matched := false
-			if needleLemma != "" && strings.Contains(lowInner, `data-l="`+needleLemma+`"`) {
-				matched = true
-			} else if needleWord != "" && strings.Contains(strings.ToLower(cleanPlainText(inner)), needleWord) {
-				matched = true
+			// 1. Check data-l lemmas on <w> tokens inside this sentence
+			if len(lemmaCands) > 0 {
+				for _, lm := range wTagLemmaRe.FindAllStringSubmatch(sSpan.inner, -1) {
+					tokenLemmas := splitLemmaCandidates(lm[1])
+					for _, tl := range tokenLemmas {
+						for _, want := range lemmaCands {
+							if tl == want {
+								matched = true
+								break
+							}
+						}
+						if matched {
+							break
+						}
+					}
+					if matched {
+						break
+					}
+				}
+			}
+			// 2. Fallback: diacritic-stripped word substring match in plain sentence text
+			plainSrc := cleanPlainText(sSpan.inner)
+			if !matched && normWord != "" {
+				normPlain := normalizeSearchTerm(plainSrc)
+				if strings.Contains(normPlain, normWord) {
+					matched = true
+				}
 			}
 			if matched {
+				suffix := strings.TrimPrefix(sSpan.id, "src_")
 				hits = append(hits, ConcordanceHit{
 					ChapterIndex: sp.Index,
 					ChapterTitle: sp.Title,
-					SrcText:      cleanPlainText(inner),
+					SrcText:      plainSrc,
 					TrgText:      trgMap[suffix],
 				})
 				if len(hits) >= limit {

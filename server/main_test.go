@@ -92,6 +92,24 @@ func TestBookScanManifestAndChapterRewrite(t *testing.T) {
 	}
 }
 
+func TestArabicConcordanceNormalization(t *testing.T) {
+	html := `<p><span id="src_c05s007" class="src" lang="ar"><w id="s_c05s007w001" data-l="كان2">كُنْتُ</w> <w id="s_c05s007w002" data-l="أحس | أحس ب">وَأَحْسَسْتُ</w></span><span id="trg_c05s007" class="trans" lang="en">I was and I felt</span></p>`
+	srcSpans, trgMap := extractMatchingSpans(html)
+	if len(srcSpans) != 1 || trgMap["c05s007"] != "I was and I felt" {
+		t.Fatalf("unexpected spans: %+v trg=%+v", srcSpans, trgMap)
+	}
+	if normalizeSearchTerm("كُنْتُ") != "كنت" {
+		t.Fatalf("diacritic strip failed: %q", normalizeSearchTerm("كُنْتُ"))
+	}
+	if normalizeSearchTerm("كان2") != "كان" {
+		t.Fatalf("sense digit strip failed: %q", normalizeSearchTerm("كان2"))
+	}
+	cands := splitLemmaCandidates("أحس | أحس ب")
+	if len(cands) != 2 || cands[0] != "أحس" || cands[1] != "أحس ب" {
+		t.Fatalf("pipe lemma split failed: %+v", cands)
+	}
+}
+
 func TestHealthAndProbeReport(t *testing.T) {
 	tmp := t.TempDir()
 	srv := &Server{

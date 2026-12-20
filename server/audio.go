@@ -189,6 +189,7 @@ func runNativeAudioTest(tmpDir string, caps GstCapabilities) NativeAudioProbeRes
 // NativeAudioController decodes MP3/WAV in pure Go and streams raw S16LE PCM into Kindle's
 // GStreamer 1.0 mixersink (which routes to audiomgrd -> Bluetooth A2DP headphones).
 type NativeAudioController struct {
+	bytesWritten atomic.Int64 // 8-byte aligned on 32-bit ARM!
 	mu           sync.Mutex
 	caps         GstCapabilities
 	cmd          *exec.Cmd
@@ -200,7 +201,6 @@ type NativeAudioController struct {
 	startSec     float64
 	sampleRate   int
 	channels     int
-	bytesWritten int64
 	started      time.Time
 	lastErr      string
 	finished     bool
@@ -341,7 +341,7 @@ func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string, star
 	n.startSec = startSec
 	n.sampleRate = sampleRate
 	n.channels = channels
-	atomic.StoreInt64(&n.bytesWritten, 0)
+	n.bytesWritten.Store(0)
 	n.started = time.Now()
 	n.mu.Unlock()
 
@@ -360,7 +360,7 @@ func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string, star
 			if nr > 0 {
 				nw, wErr := w.Write(chunk[:nr])
 				if nw > 0 {
-					atomic.AddInt64(&n.bytesWritten, int64(nw))
+					n.bytesWritten.Add(int64(nw))
 				}
 				if wErr != nil {
 					break

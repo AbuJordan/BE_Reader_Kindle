@@ -116,9 +116,20 @@ func (s *Server) handleDictionaryLookup(w http.ResponseWriter, r *http.Request) 
 		tgtLang = "en"
 	}
 
+	// Normalize SinaTools Arabic lemmas ("أحس | أحس ب" -> "أحس", "كان2" -> "كان") & strip diacritics
+	cleanLemmas := splitLemmaCandidates(lemma)
+	cleanWord := normalizeSearchTerm(word)
+	queryWord := cleanWord
+	if len(cleanLemmas) > 0 {
+		queryWord = cleanLemmas[0]
+	}
+	if queryWord == "" {
+		queryWord = word
+	}
+
 	// 1. Check offline SQLite dictionaries in <dataDir>/../dictionaries/
 	dictDir := filepath.Join(filepath.Dir(s.dataDir), "dictionaries")
-	if offlineDef := queryLocalSqliteDictionaries(dictDir, word, lemma); offlineDef != "" {
+	if offlineDef := queryLocalSqliteDictionaries(dictDir, cleanWord, queryWord); offlineDef != "" {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"source":     "offline",
 			"word":       word,
@@ -129,10 +140,6 @@ func (s *Server) handleDictionaryLookup(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// 2. Fallback to Bilingual Edition edge dictionary API over Go TLS 1.3 (graceful offline degradation)
-	queryWord := word
-	if lemma != "" {
-		queryWord = lemma
-	}
 	apiURL := fmt.Sprintf(
 		"https://ebook-store-api.jeremyhbullard.workers.dev/api/dictionary?word=%s&src=%s&tgt=%s",
 		url.QueryEscape(queryWord),

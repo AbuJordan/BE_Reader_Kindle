@@ -65,7 +65,7 @@ func loadAIConfig(dataDir string) AIConfig {
 	return cfg
 }
 
-func (s *Server) callOpenRouter(systemPrompt, userPrompt string, maxTokens int) (string, error) {
+func (s *Server) callOpenRouterMessages(messages []map[string]string, maxTokens int) (string, error) {
 	cfg := loadAIConfig(s.dataDir)
 	if cfg.APIKey == "" {
 		return "", fmt.Errorf("OpenRouter API key not configured (.env missing)")
@@ -75,11 +75,8 @@ func (s *Server) callOpenRouter(systemPrompt, userPrompt string, maxTokens int) 
 	}
 
 	payload := map[string]any{
-		"model": cfg.Model,
-		"messages": []map[string]string{
-			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": userPrompt},
-		},
+		"model":       cfg.Model,
+		"messages":    messages,
 		"max_tokens":  maxTokens,
 		"temperature": 0.2,
 	}
@@ -94,7 +91,7 @@ func (s *Server) callOpenRouter(systemPrompt, userPrompt string, maxTokens int) 
 	req.Header.Set("HTTP-Referer", "https://bilingualedition.com")
 	req.Header.Set("X-Title", "Bilingual Edition Reader (Kindle)")
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := &http.Client{Timeout: 25 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("network/Wi-Fi error calling OpenRouter: %w", err)
@@ -120,6 +117,13 @@ func (s *Server) callOpenRouter(systemPrompt, userPrompt string, maxTokens int) 
 		return "", fmt.Errorf("empty AI response")
 	}
 	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+}
+
+func (s *Server) callOpenRouter(systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	return s.callOpenRouterMessages([]map[string]string{
+		{"role": "system", "content": systemPrompt},
+		{"role": "user", "content": userPrompt},
+	}, maxTokens)
 }
 
 func (s *Server) handleAIStatus(w http.ResponseWriter, r *http.Request) {
@@ -206,4 +210,108 @@ func (s *Server) handleAITranslate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "translation": answer})
+}
+
+func (s *Server) handleAIForms(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Word     string `json:"word"`
+		Lemma    string `json:"lemma"`
+		Sentence string `json:"sentence"`
+		SrcLang  string `json:"srcLang"`
+		TgtLang  string `json:"tgtLang"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	srcL := req.SrcLang
+	if srcL == "" {
+		srcL = "source language"
+	}
+	tgtL := req.TgtLang
+	if tgtL == "" {
+		tgtL = "English"
+	}
+	cleanLemmas := splitLemmaCandidates(req.Lemma)
+	lemmaStr := req.Lemma
+	if len(cleanLemmas) > 0 {
+		lemmaStr = strings.Join(cleanLemmas, ", ")
+	}
+
+	sysPrompt := "You are a concise morphology and inflection reference for an E-Ink language reader. Output clean plain text with short labeled lines (no markdown tables or code blocks)."
+	userPrompt := fmt.Sprintf(
+		"Show the key grammatical forms / inflections of %q (base lemma: %q) in %s with short %s glosses.\nContext sentence: %q\n\n- If a verb: list base/infinitive (or Arabic Form + root), past, present, imperative, participle, and key conjugated forms.\n- If a noun/adjective: list singular, plural, gender/definite forms, and common derived forms.\nKeep it compact and easy to scan on E-Ink.",
+		req.Word, lemmaStr, srcL, tgtL, req.Sentence,
+	)
+
+	answer, err := s.callOpenRouter(sysPrompt, userPrompt, 420)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "forms": answer})
+}
+
+func (s *Server) handleAIFollowUp(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Word            string `json:"word"`
+		Lemma           string `json:"lemma"`
+		Sentence        string `json:"sentence"`
+		Translation     string `json:"translation"`
+		SrcLang         string `json:"srcLang"`
+		TgtLang         string `json:"tgtLang"`
+		InitialAnalysis string `json:"initialAnalysis"`
+		History         []struct {
+			Question string `json:"question"`
+			Answer   string `json:"answer"`
+		} `json:"history"`
+		Question string `json:"question"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	q := strings.TrimSpace(req.Question)
+	if q == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "empty question"})
+		return
+	}
+
+	sysPrompt := fmt.Sprintf(
+		"You are a concise, helpful literary language tutor for an E-Ink bilingual reader (%s -> %s). Answer the learner's follow-up question clearly in plain text (no markdown tables). Word: %q (lemma: %q). Sentence: %q. Translation: %q.",
+		req.SrcLang, req.TgtLang, req.Word, req.Lemma, req.Sentence, req.Translation,
+	)
+	msgs := []map[string]string{
+		{"role": "system", "content": sysPrompt},
+	}
+	if strings.TrimSpace(req.InitialAnalysis) != "" {
+		msgs = append(msgs,
+			map[string]string{"role": "user", "content": "Analyze this word in context."},
+			map[string]string{"role": "assistant", "content": req.InitialAnalysis},
+		)
+	}
+	for _, turn := range req.History {
+		if strings.TrimSpace(turn.Question) != "" && strings.TrimSpace(turn.Answer) != "" {
+			msgs = append(msgs,
+				map[string]string{"role": "user", "content": turn.Question},
+				map[string]string{"role": "assistant", "content": turn.Answer},
+			)
+		}
+	}
+	msgs = append(msgs, map[string]string{"role": "user", "content": q})
+
+	answer, err := s.callOpenRouterMessages(msgs, 380)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "answer": answer})
 }

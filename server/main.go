@@ -93,6 +93,8 @@ func main() {
 	mux.HandleFunc("/api/ai/status", srv.handleAIStatus)
 	mux.HandleFunc("/api/ai/explain", srv.handleAIExplain)
 	mux.HandleFunc("/api/ai/translate", srv.handleAITranslate)
+	mux.HandleFunc("/api/ai/forms", srv.handleAIForms)
+	mux.HandleFunc("/api/ai/followup", srv.handleAIFollowUp)
 	mux.HandleFunc("/api/books", srv.handleBooksList)
 	mux.HandleFunc("/api/books/", srv.handleBookSubroutes)
 	mux.HandleFunc("/api/state/", srv.handleState)

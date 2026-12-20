@@ -2,14 +2,18 @@ import React, { useState, useEffect } from 'react';
 import {
   lookupDictionary,
   requestAiExplain,
+  requestAiForms,
+  requestAiFollowUp,
   fetchConcordance,
 } from '../services/KindleBridge';
 
 /**
- * Full E-Ink Word Analysis Pane (ported from bilingual-reader's WordAnalysisPanel):
- * - Tab 1: Dictionary & Parallel Examples (offline SQLite + edge dictionary)
- * - Tab 2: AI Analysis (OpenRouter via companion server TLS 1.3 proxy)
- * - Tab 3: In-Book Concordance (other occurrences of the word/lemma in this book)
+ * Full 5-Tab E-Ink Word Analysis Pane (ported from bilingual-reader's WordAnalysisPanel):
+ * - AI: Contextual word & grammar analysis + multi-turn Follow-Up Questions (OpenRouter)
+ * - Examples: Parallel example sentences from edge dictionary (Tatoeba / GTX)
+ * - Forms: Word forms, conjugations, declensions & root breakdown
+ * - Dict: Offline SQLite + online dictionary glosses
+ * - Concordance: Other occurrences of the word/lemma in the current book with chapter jump
  */
 export default function WordAnalysisPane(props) {
   var target = props.target;
@@ -27,6 +31,22 @@ export default function WordAnalysisPane(props) {
   var ai = _ai[0];
   var setAi = _ai[1];
 
+  var _followUps = useState([]);
+  var followUps = _followUps[0];
+  var setFollowUps = _followUps[1];
+
+  var _qInput = useState('');
+  var questionInput = _qInput[0];
+  var setQuestionInput = _qInput[1];
+
+  var _qSending = useState(false);
+  var isAskingFollowUp = _qSending[0];
+  var setIsAskingFollowUp = _qSending[1];
+
+  var _forms = useState({ loading: false, text: '', error: '' });
+  var forms = _forms[0];
+  var setForms = _forms[1];
+
   var _conc = useState({ loading: false, hits: null, error: '' });
   var conc = _conc[0];
   var setConc = _conc[1];
@@ -35,14 +55,18 @@ export default function WordAnalysisPane(props) {
     setActiveTab(props.initialTab || 'ai');
     setDict({ loading: false, data: null, error: '' });
     setAi({ loading: false, text: '', error: '' });
+    setFollowUps([]);
+    setQuestionInput('');
+    setIsAskingFollowUp(false);
+    setForms({ loading: false, text: '', error: '' });
     setConc({ loading: false, hits: null, error: '' });
   }, [target.word, target.lemma, target.srcId, props.initialTab]);
 
-  // Lazy-load the active tab's data
+  // Lazy-load data for the selected tab
   useEffect(function () {
     if (!target) return;
 
-    if (activeTab === 'dict' && !dict.data && !dict.loading && !dict.error) {
+    if ((activeTab === 'dict' || activeTab === 'examples') && !dict.data && !dict.loading && !dict.error) {
       setDict({ loading: true, data: null, error: '' });
       lookupDictionary(target.word, target.lemma, target.srcLang, target.trgLang)
         .then(function (res) {
@@ -71,6 +95,25 @@ export default function WordAnalysisPane(props) {
         .catch(function (err) {
           setAi({ loading: false, text: '', error: String(err) });
         });
+    } else if (activeTab === 'forms' && !forms.text && !forms.loading && !forms.error) {
+      setForms({ loading: true, text: '', error: '' });
+      requestAiForms({
+        word: target.word,
+        lemma: target.lemma,
+        sentence: target.sentence,
+        srcLang: target.srcLang,
+        tgtLang: target.trgLang,
+      })
+        .then(function (res) {
+          if (res && res.ok) {
+            setForms({ loading: false, text: res.forms || '', error: '' });
+          } else {
+            setForms({ loading: false, text: '', error: (res && res.error) || 'Forms lookup failed' });
+          }
+        })
+        .catch(function (err) {
+          setForms({ loading: false, text: '', error: String(err) });
+        });
     } else if (activeTab === 'concordance' && !conc.hits && !conc.loading && !conc.error) {
       setConc({ loading: true, hits: null, error: '' });
       fetchConcordance(target.bookId, target.word, target.lemma)
@@ -83,13 +126,73 @@ export default function WordAnalysisPane(props) {
     }
   }, [activeTab, target]);
 
+  function submitFollowUp(customPrompt) {
+    var q = String(customPrompt !== undefined ? customPrompt : questionInput).trim();
+    if (!q || isAskingFollowUp) return;
+
+    var turnId = Date.now();
+    var prevHistory = followUps.filter(function (f) { return !f.loading && f.answer; });
+    setFollowUps(function (prev) {
+      return prev.concat([{ id: turnId, question: q, answer: '', loading: true, error: '' }]);
+    });
+    if (customPrompt === undefined) {
+      setQuestionInput('');
+    }
+    setIsAskingFollowUp(true);
+
+    requestAiFollowUp({
+      word: target.word,
+      lemma: target.lemma,
+      sentence: target.sentence,
+      translation: target.translation,
+      srcLang: target.srcLang,
+      tgtLang: target.trgLang,
+      initialAnalysis: ai.text || '',
+      history: prevHistory,
+      question: q,
+    })
+      .then(function (res) {
+        setIsAskingFollowUp(false);
+        setFollowUps(function (prev) {
+          return prev.map(function (item) {
+            if (item.id !== turnId) return item;
+            if (res && res.ok) {
+              return { id: item.id, question: item.question, answer: res.answer || '', loading: false, error: '' };
+            }
+            return { id: item.id, question: item.question, answer: '', loading: false, error: (res && res.error) || 'AI error' };
+          });
+        });
+      })
+      .catch(function (err) {
+        setIsAskingFollowUp(false);
+        setFollowUps(function (prev) {
+          return prev.map(function (item) {
+            if (item.id !== turnId) return item;
+            return { id: item.id, question: item.question, answer: '', loading: false, error: String(err) };
+          });
+        });
+      });
+  }
+
   var dictDef = '';
+  var examplesList = [];
   if (dict.data) {
     dictDef = dict.data.definition ||
       (dict.data.translations && dict.data.translations.length ? dict.data.translations.join(', ') : '') ||
       dict.data.gloss ||
       'No dictionary entry found.';
+    if (Array.isArray(dict.data.examples)) {
+      examplesList = dict.data.examples;
+    }
   }
+
+  var tabs = [
+    { id: 'ai', label: 'AI' },
+    { id: 'examples', label: 'Examples' },
+    { id: 'forms', label: 'Forms' },
+    { id: 'dict', label: 'Dict' },
+    { id: 'concordance', label: 'Concordance' },
+  ];
 
   return (
     <div className="be-modal-overlay" onClick={props.onClose}>
@@ -108,34 +211,25 @@ export default function WordAnalysisPane(props) {
         </div>
 
         <div className="be-modal-scroll">
-          <div style={{ marginBottom: '12px' }}>
-            <button
-              type="button"
-              className={'eink-btn' + (activeTab === 'ai' ? ' active' : '')}
-              onClick={function () { setActiveTab('ai'); }}
-            >
-              AI Analysis
-            </button>
-            <button
-              type="button"
-              className={'eink-btn' + (activeTab === 'dict' ? ' active' : '')}
-              onClick={function () { setActiveTab('dict'); }}
-            >
-              Dictionary
-            </button>
-            <button
-              type="button"
-              className={'eink-btn' + (activeTab === 'concordance' ? ' active' : '')}
-              onClick={function () { setActiveTab('concordance'); }}
-            >
-              Concordance
-            </button>
+          <div style={{ marginBottom: '10px' }}>
+            {tabs.map(function (t) {
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={'eink-btn' + (activeTab === t.id ? ' active' : '')}
+                  onClick={function () { setActiveTab(t.id); }}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
             <button
               type="button"
               className={'eink-btn' + (props.isStarred ? ' primary' : '')}
               onClick={props.onToggleStar}
             >
-              {props.isStarred ? 'Saved' : 'Save Word'}
+              {props.isStarred ? 'Saved' : 'Save'}
             </button>
           </div>
 
@@ -144,14 +238,154 @@ export default function WordAnalysisPane(props) {
           </div>
 
           {activeTab === 'ai' && (
+            <div>
+              <div className="card">
+                <div className="card-title">AI Word &amp; Grammar Analysis</div>
+                {ai.loading ? (
+                  <div>Analyzing word in context...</div>
+                ) : ai.error ? (
+                  <div className="code-block">{ai.error}</div>
+                ) : (
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{ai.text}</div>
+                )}
+              </div>
+
+              {/* Multi-turn AI Follow-Up Thread */}
+              {followUps.map(function (turn) {
+                return (
+                  <div key={turn.id} className="card">
+                    <div className="be-followup-q">Q: {turn.question}</div>
+                    {turn.loading ? (
+                      <div>Thinking...</div>
+                    ) : turn.error ? (
+                      <div className="code-block">{turn.error}</div>
+                    ) : (
+                      <div className="be-followup-a" style={{ whiteSpace: 'pre-wrap' }}>{turn.answer}</div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Follow-Up Question Form + Quick Prompts */}
+              <div className="card">
+                <div className="card-title">Ask a Follow-Up Question</div>
+                <div style={{ marginBottom: '10px' }}>
+                  <button
+                    type="button"
+                    className="eink-btn-sm"
+                    style={{ marginLeft: 0, marginRight: '8px', marginBottom: '8px' }}
+                    disabled={isAskingFollowUp}
+                    onClick={function () { submitFollowUp('Give 2 more example sentences using this word.'); }}
+                  >
+                    More Examples
+                  </button>
+                  <button
+                    type="button"
+                    className="eink-btn-sm"
+                    style={{ marginLeft: 0, marginRight: '8px', marginBottom: '8px' }}
+                    disabled={isAskingFollowUp}
+                    onClick={function () { submitFollowUp('Explain the exact grammar, root, and any prefixes/suffixes on this word.'); }}
+                  >
+                    Grammar &amp; Root
+                  </button>
+                  <button
+                    type="button"
+                    className="eink-btn-sm"
+                    style={{ marginLeft: 0, marginBottom: '8px' }}
+                    disabled={isAskingFollowUp}
+                    onClick={function () { submitFollowUp('What are common synonyms or nuances of this word?'); }}
+                  >
+                    Nuance
+                  </button>
+                </div>
+                <table className="be-followup-form-table">
+                  <tbody>
+                    <tr>
+                      <td>
+                        <input
+                          type="text"
+                          className="be-eink-input"
+                          placeholder="Type a follow-up question..."
+                          value={questionInput}
+                          onInput={function (e) { setQuestionInput(e.target.value); }}
+                          onChange={function (e) { setQuestionInput(e.target.value); }}
+                          onKeyDown={function (e) {
+                            if (e.key === 'Enter' || e.keyCode === 13) {
+                              e.preventDefault();
+                              submitFollowUp();
+                            }
+                          }}
+                        />
+                      </td>
+                      <td style={{ width: '1%', whiteSpace: 'nowrap', paddingLeft: '10px' }}>
+                        <button
+                          type="button"
+                          className="eink-btn primary"
+                          style={{ margin: 0 }}
+                          disabled={isAskingFollowUp || !String(questionInput).trim()}
+                          onClick={function () { submitFollowUp(); }}
+                        >
+                          {isAskingFollowUp ? '...' : 'Ask'}
+                        </button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'examples' && (
             <div className="card">
-              <div className="card-title">AI Word &amp; Grammar Analysis (OpenRouter)</div>
-              {ai.loading ? (
-                <div>Analyzing word in context...</div>
-              ) : ai.error ? (
-                <div className="code-block">{ai.error}</div>
+              <div className="card-title">
+                Example Sentences ({examplesList.length})
+              </div>
+              {dict.loading ? (
+                <div>Fetching example sentences...</div>
+              ) : dict.error ? (
+                <div className="code-block">{dict.error}</div>
+              ) : examplesList.length === 0 ? (
+                <div>
+                  <p style={{ marginTop: 0 }}>No corpus example sentences found for this form.</p>
+                  <button
+                    type="button"
+                    className="eink-btn"
+                    onClick={function () {
+                      setActiveTab('ai');
+                      submitFollowUp('Give 3 natural example sentences using "' + target.word + '" with ' + (target.trgLang || 'English') + ' translations.');
+                    }}
+                  >
+                    Generate Examples with AI
+                  </button>
+                </div>
               ) : (
-                <div style={{ whiteSpace: 'pre-wrap' }}>{ai.text}</div>
+                examplesList.slice(0, 12).map(function (ex, idx) {
+                  return (
+                    <div key={idx} className="be-example-row">
+                      <div
+                        className="be-example-src"
+                        dangerouslySetInnerHTML={{ __html: ex.source || '' }}
+                      />
+                      <div
+                        className="be-example-trg"
+                        dangerouslySetInnerHTML={{ __html: ex.target || '' }}
+                      />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {activeTab === 'forms' && (
+            <div className="card">
+              <div className="card-title">Word Forms &amp; Inflections</div>
+              {forms.loading ? (
+                <div>Loading grammatical forms &amp; conjugations...</div>
+              ) : forms.error ? (
+                <div className="code-block">{forms.error}</div>
+              ) : (
+                <div style={{ whiteSpace: 'pre-wrap' }}>{forms.text}</div>
               )}
             </div>
           )}
@@ -168,15 +402,10 @@ export default function WordAnalysisPane(props) {
               ) : (
                 <div>
                   <div style={{ marginBottom: '10px' }}><strong>{dictDef}</strong></div>
-                  {dict.data && dict.data.examples && dict.data.examples.length > 0 && (
-                    <div className="be-popup-examples">
-                      {dict.data.examples.slice(0, 6).map(function (ex, idx) {
-                        return (
-                          <div key={idx} className="be-popup-ex-item">
-                            <div><strong>{ex.source || ''}</strong></div>
-                            <div>{ex.target || ''}</div>
-                          </div>
-                        );
+                  {dict.data && Array.isArray(dict.data.translations) && dict.data.translations.length > 0 && (
+                    <div style={{ marginTop: '8px' }}>
+                      {dict.data.translations.map(function (tr, i) {
+                        return <span key={i} className="badge">{tr}</span>;
                       })}
                     </div>
                   )}
@@ -188,19 +417,19 @@ export default function WordAnalysisPane(props) {
           {activeTab === 'concordance' && (
             <div className="card">
               <div className="card-title">
-                Occurrences in This Book ({conc.hits ? conc.hits.length : 0})
+                In-Book Concordance ({conc.hits ? conc.hits.length : 0})
               </div>
               {conc.loading ? (
-                <div>Scanning book chapters...</div>
+                <div>Scanning all chapters of this book...</div>
               ) : conc.error ? (
                 <div className="code-block">{conc.error}</div>
               ) : !conc.hits || conc.hits.length === 0 ? (
-                <div>No other occurrences found in this book.</div>
+                <div>No matching occurrences found in this book.</div>
               ) : (
                 conc.hits.map(function (hit, idx) {
                   return (
-                    <div key={idx} className="be-popup-ex-item" style={{ paddingBottom: '10px', borderBottom: '1px solid #888' }}>
-                      <div className="book-row-meta" style={{ marginBottom: '4px' }}>
+                    <div key={idx} className="be-example-row">
+                      <div className="book-row-meta" style={{ marginBottom: '4px', overflow: 'hidden' }}>
                         <strong>{hit.chapterTitle}</strong>
                         <button
                           type="button"
@@ -214,8 +443,8 @@ export default function WordAnalysisPane(props) {
                           Jump
                         </button>
                       </div>
-                      <div>{hit.srcText}</div>
-                      {hit.trgText && <div className="be-word-trans">{hit.trgText}</div>}
+                      <div className="be-example-src">{hit.srcText}</div>
+                      {hit.trgText && <div className="be-example-trg">{hit.trgText}</div>}
                     </div>
                   );
                 })
