@@ -1,0 +1,34 @@
+{
+  "items": [
+    {
+      "name": "Bilingual Edition Reader",
+      "priority": 1,
+      "items": [
+        {
+          "name": "Launch Bilingual Reader",
+          "priority": 1,
+          "action": "bin/start.sh",
+          "exitmenu": true
+        },
+        {
+          "name": "Run Capability Probe (KT6 Diagnostics)",
+          "priority": 2,
+          "action": "bin/start_probe.sh",
+          "exitmenu": true
+        },
+        {
+          "name": "Stop Background Server",
+          "priority": 3,
+          "action": "bin/stop.sh",
+          "exitmenu": false
+        },
+        {
+          "name": "Uninstall Mesquite Registration",
+          "priority": 4,
+          "action": "bin/unregister.sh",
+          "exitmenu": false
+        }
+      ]
+    }
+  ]
+}

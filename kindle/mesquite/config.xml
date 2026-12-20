@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget id="com.bilingualedition.reader" version="0.1.0" viewmodes="application"
+        xmlns="http://www.w3.org/ns/widgets"
+        xmlns:kindle="http://kindle.amazon.com/ns/widget-extensions">
+  <name xml:lang="en">Bilingual Edition Reader</name>
+  <description xml:lang="en">Open-source bilingual EPUB and .be reader for Kindle.</description>
+  <content src="index.html" />
+  <feature name="http://kindle.amazon.com/apis" required="false" />
+  <kindle:permissions>
+    <kindle:permission name="local-file-access" />
+  </kindle:permissions>
+  <kindle:network>
+    <kindle:asset key="enableCaching" value="false" />
+  </kindle:network>
+  <kindle:settings>
+    <kindle:setting name="internetRequired" value="no" />
+    <kindle:setting name="saveContext" value="no" />
+  </kindle:settings>
+</widget>

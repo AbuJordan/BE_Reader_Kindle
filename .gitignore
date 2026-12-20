@@ -10,6 +10,12 @@ pnpm-debug.log*
 node_modules
 dist
 build
+release
+.dev-data
+sample-books
+be_probe_report.txt
+be_shell_probe.txt
+be_server.log
 *.local
 
 # Environment & Secrets

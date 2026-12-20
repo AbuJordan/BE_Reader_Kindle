@@ -1,0 +1,196 @@
+/* High-contrast 16-level grayscale E-Ink stylesheet for Kindle Mesquite WebKit.
+ * Deliberately avoids CSS flexbox `gap`, gradients, box-shadows, backdrop-filter,
+ * and CSS transitions/animations to stay fast & artifact-free on legacy WebKit + E-Ink.
+ */
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: rgba(0, 0, 0, 0.12);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: #ffffff;
+  color: #000000;
+  font-family: Georgia, "Bookerly", serif;
+  font-size: 18px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  min-height: 100%;
+  background: #ffffff;
+  color: #000000;
+}
+
+.top-bar {
+  border-bottom: 2px solid #000000;
+  padding: 12px 16px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.top-bar-title {
+  font-family: sans-serif;
+  font-size: 20px;
+  font-weight: 700;
+  margin: 0 0 10px 0;
+}
+
+.top-bar-nav {
+  margin: 0;
+  padding: 0;
+}
+
+.eink-btn {
+  display: inline-block;
+  margin: 0 8px 8px 0;
+  padding: 10px 16px;
+  min-height: 46px;
+  border: 2px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  font-family: sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.eink-btn.active,
+.eink-btn.primary {
+  background: #000000;
+  color: #ffffff;
+}
+
+.eink-btn:disabled {
+  border-color: #777777;
+  color: #777777;
+  background: #f2f2f2;
+}
+
+.main-content {
+  padding: 16px;
+}
+
+.card {
+  border: 2px solid #000000;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  background: #ffffff;
+}
+
+.card-title {
+  font-family: sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0 0 10px 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #000000;
+}
+
+.kv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: monospace;
+  font-size: 14px;
+}
+
+.kv-table td {
+  border-bottom: 1px solid #cccccc;
+  padding: 6px 4px;
+  vertical-align: top;
+  word-break: break-word;
+}
+
+.kv-table td.kv-key {
+  width: 34%;
+  font-weight: 700;
+}
+
+.status-banner {
+  border: 2px solid #000000;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-family: sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  background: #f0f0f0;
+}
+
+.probe-paging-box {
+  height: 150px;
+  overflow: hidden;
+  border: 2px solid #000000;
+  padding: 10px;
+  margin: 10px 0;
+  background: #ffffff;
+}
+
+.probe-paging-inner {
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.book-row {
+  border: 2px solid #000000;
+  padding: 14px;
+  margin-bottom: 12px;
+  background: #ffffff;
+}
+
+.book-row-title {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 0 0 4px 0;
+}
+
+.book-row-meta {
+  font-family: sans-serif;
+  font-size: 14px;
+  color: #333333;
+  margin: 0 0 8px 0;
+}
+
+.badge {
+  display: inline-block;
+  border: 1px solid #000000;
+  padding: 2px 7px;
+  margin-right: 6px;
+  font-family: sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.code-block {
+  font-family: monospace;
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #f5f5f5;
+  border: 1px solid #000000;
+  padding: 10px;
+  margin-top: 8px;
+}
+
+/* Preview reader container */
+.chapter-preview {
+  border: 2px solid #000000;
+  padding: 16px;
+  margin-top: 12px;
+  background: #ffffff;
+}
+
+.chapter-preview .trans {
+  display: none;
+}
+
+.chapter-preview w {
+  cursor: pointer;
+}

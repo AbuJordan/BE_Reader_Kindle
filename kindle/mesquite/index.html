@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Bilingual Edition Reader</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #000000;
+      font-family: Georgia, serif;
+      font-size: 20px;
+    }
+    .wrap {
+      padding: 28px 24px;
+    }
+    h1 {
+      font-family: sans-serif;
+      font-size: 24px;
+      margin: 0 0 12px 0;
+      border-bottom: 2px solid #000000;
+      padding-bottom: 8px;
+    }
+    .log {
+      font-family: monospace;
+      font-size: 14px;
+      border: 2px solid #000000;
+      padding: 12px;
+      margin: 14px 0;
+      white-space: pre-wrap;
+      background: #f5f5f5;
+    }
+    button {
+      font-family: sans-serif;
+      font-size: 18px;
+      font-weight: 700;
+      padding: 12px 18px;
+      border: 2px solid #000000;
+      background: #000000;
+      color: #ffffff;
+      margin-right: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Bilingual Edition Reader</h1>
+    <div id="status">Connecting to local companion server (http://127.0.0.1:8787)...</div>
+    <div id="log" class="log">Starting bootstrap...</div>
+    <div>
+      <button type="button" onclick="retryNow()">Retry</button>
+      <button type="button" onclick="window.location.href='http://127.0.0.1:8787/?probe=1'">Open Probe Directly</button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var SERVER_URL = 'http://127.0.0.1:8787';
+      var attempts = 0;
+      var maxAttempts = 20;
+      var statusEl = document.getElementById('status');
+      var logEl = document.getElementById('log');
+
+      function appendLog(msg) {
+        logEl.innerHTML = logEl.innerHTML + '\n' + msg;
+      }
+
+      function checkServer() {
+        attempts += 1;
+        statusEl.innerHTML = 'Checking companion server (attempt ' + attempts + '/' + maxAttempts + ')...';
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', SERVER_URL + '/api/health?t=' + (new Date().getTime()), true);
+        xhr.timeout = 2500;
+
+        xhr.onreadystatechange = function () {
+          if (xhr.readyState !== 4) return;
+          if (xhr.status >= 200 && xhr.status < 300) {
+            var target = SERVER_URL + '/';
+            try {
+              var data = JSON.parse(xhr.responseText || '{}');
+              if (data && data.initialMode === 'probe') {
+                target = SERVER_URL + '/?probe=1';
+              }
+            } catch (_) {}
+            statusEl.innerHTML = 'Server ready! Loading ' + target;
+            window.location.replace(target);
+            return;
+          }
+          scheduleRetry('HTTP status ' + xhr.status);
+        };
+
+        xhr.onerror = function () {
+          scheduleRetry('XHR error (server starting or blocked)');
+        };
+
+        xhr.ontimeout = function () {
+          scheduleRetry('XHR timeout');
+        };
+
+        try {
+          xhr.send();
+        } catch (e) {
+          scheduleRetry('Exception: ' + String(e));
+        }
+      }
+
+      function scheduleRetry(reason) {
+        appendLog('Attempt ' + attempts + ': ' + reason);
+        if (attempts < maxAttempts) {
+          setTimeout(checkServer, 400);
+        } else {
+          statusEl.innerHTML = 'Could not reach companion server on ' + SERVER_URL + '.';
+          appendLog('Try launching from KUAL -> Bilingual Edition Reader, or check /mnt/us/be_server.log');
+        }
+      }
+
+      window.retryNow = function () {
+        attempts = 0;
+        logEl.innerHTML = 'Retrying bootstrap...';
+        checkServer();
+      };
+
+      try {
+        if (window.kindle && window.kindle.chrome && typeof window.kindle.chrome.setTitleBar === 'function') {
+          window.kindle.chrome.setTitleBar('Bilingual Edition', 'Starting...');
+        }
+      } catch (_) {}
+
+      checkServer();
+    })();
+  </script>
+</body>
+</html>
