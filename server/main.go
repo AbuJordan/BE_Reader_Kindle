@@ -101,6 +101,7 @@ func main() {
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("[HTTP] %s %s (UA=%s)", r.Method, r.URL.RequestURI(), r.UserAgent())
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Range")
@@ -189,10 +190,10 @@ func collectSystemProbe(s *Server) map[string]any {
 
 	btStatus := ""
 	if toolPaths["lipc-get-prop"] != "" {
-		btStatus = runCmdTrim("lipc-get-prop", "com.lab126.btfd", "BTenable")
-		if btStatus == "" {
-			btStatus = runCmdTrim("lipc-get-prop", "com.lab126.btfd", "ensureBTconnection")
-		}
+		btState := runCmdTrim("lipc-get-prop", "com.lab126.btfd", "BTstate")
+		btDev := runCmdTrim("lipc-get-prop", "com.lab126.btfd", "BTconnectedDevName")
+		audioOut := runCmdTrim("lipc-get-prop", "com.lab126.audiomgrd", "audioOutputConnected")
+		btStatus = fmt.Sprintf("BTstate=%s | dev=%s | audioOutputConnected=%s", btState, btDev, audioOut)
 	}
 
 	books, _ := s.library.Scan()

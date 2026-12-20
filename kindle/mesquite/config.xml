@@ -5,6 +5,8 @@
   <name xml:lang="en">Bilingual Edition Reader</name>
   <description xml:lang="en">Open-source bilingual EPUB and .be reader for Kindle.</description>
   <content src="index.html" />
+  <access origin="*" />
+  <access origin="http://127.0.0.1:8787" />
   <feature name="http://kindle.amazon.com/apis" required="false" />
   <kindle:permissions>
     <kindle:permission name="local-file-access" />
