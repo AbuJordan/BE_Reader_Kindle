@@ -79,6 +79,12 @@ EOF
 fi
 
 if command -v lipc-set-prop >/dev/null 2>&1; then
+  WIFI_STATE=$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)
+  WIRELESS_EN=$(lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null)
+  echo "[BE-Reader] Network state: wifi=$WIFI_STATE wirelessEnable=$WIRELESS_EN" >> "$LOG_FILE"
+  # Ensure any cached Mesquite instance reloads fresh config.xml/index.html
+  pkill -f "mesquite -l $APP_ID" 2>/dev/null || true
+  sleep 1
   echo "[BE-Reader] Launching Mesquite WAF -> app://$APP_ID" >> "$LOG_FILE"
   lipc-set-prop com.lab126.appmgrd start "app://$APP_ID" >> "$LOG_FILE" 2>&1
   echo "[BE-Reader] lipc-set-prop exit=$?" >> "$LOG_FILE"
