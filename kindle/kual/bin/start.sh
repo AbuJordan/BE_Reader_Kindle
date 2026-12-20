@@ -82,10 +82,37 @@ if command -v lipc-set-prop >/dev/null 2>&1; then
   WIFI_STATE=$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)
   WIRELESS_EN=$(lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null)
   echo "[BE-Reader] Network state: wifi=$WIFI_STATE wirelessEnable=$WIRELESS_EN" >> "$LOG_FILE"
+  # Capture GStreamer 1.0 plugin inventory & X11 window chrome details once for audio/fullscreen tuning
+  {
+    echo "=== gst-inspect-1.0 elements ==="
+    gst-inspect-1.0 2>&1
+    echo "=== xprop / xwininfo availability ==="
+    command -v xprop xwininfo xdotool 2>&1
+    echo "=== Mesquite config.xml viewmodes/chrome examples ==="
+    grep -rnE "viewmodes|chrome|PC:|fullscreen|titleBar" /var/local/mesquite/*/config.xml 2>/dev/null | head -n 40
+  } > "/mnt/us/be_audio_chrome_diag.txt" 2>&1
   # Ensure any cached Mesquite instance reloads fresh config.xml/index.html
   pkill -f "mesquite -l $APP_ID" 2>/dev/null || true
   sleep 1
   echo "[BE-Reader] Launching Mesquite WAF -> app://$APP_ID" >> "$LOG_FILE"
   lipc-set-prop com.lab126.appmgrd start "app://$APP_ID" >> "$LOG_FILE" 2>&1
   echo "[BE-Reader] lipc-set-prop exit=$?" >> "$LOG_FILE"
+  # If xwininfo + xprop exist, attempt to hide Persistent Chrome (PC:T -> PC:N) on our Mesquite window
+  if command -v xwininfo >/dev/null 2>&1 && command -v xprop >/dev/null 2>&1; then
+    (
+      export DISPLAY=:0
+      sleep 2
+      WIN_LINE=$(xwininfo -root -tree 2>/dev/null | grep "$APP_ID" | head -n 1)
+      echo "[BE-Reader] X11 window: $WIN_LINE" >> "$LOG_FILE"
+      WIN_ID=$(echo "$WIN_LINE" | awk '{print $1}')
+      if [ -n "$WIN_ID" ]; then
+        CUR_NAME=$(xprop -id "$WIN_ID" WM_NAME 2>/dev/null | sed -n 's/^WM_NAME(STRING) = "\(.*\)"$/\1/p')
+        if [ -n "$CUR_NAME" ]; then
+          NEW_NAME=$(echo "$CUR_NAME" | sed 's/PC:[A-Z]*/PC:N/g')
+          xprop -id "$WIN_ID" -f WM_NAME 8s -set WM_NAME "$NEW_NAME" 2>/dev/null
+          echo "[BE-Reader] Updated WM_NAME: $CUR_NAME -> $NEW_NAME" >> "$LOG_FILE"
+        fi
+      fi
+    ) &
+  fi
 fi

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -55,6 +56,122 @@ func generateTestToneWAV(freqHz float64, durationSec float64) []byte {
 	return buf.Bytes()
 }
 
+type GstCapabilities struct {
+	Inspected bool
+	Elements  map[string]bool
+	Sink      string
+}
+
+func inspectGstCapabilities() GstCapabilities {
+	caps := GstCapabilities{
+		Elements: make(map[string]bool),
+	}
+	inspectBin, err := exec.LookPath("gst-inspect-1.0")
+	if err != nil {
+		return caps
+	}
+	out, err := exec.Command(inspectBin).CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return caps
+	}
+	caps.Inspected = true
+	for _, line := range strings.Split(string(out), "\n") {
+		// Format: "pluginname:  elementname: Description"
+		parts := strings.Split(line, ":")
+		if len(parts) >= 2 {
+			elem := strings.TrimSpace(parts[1])
+			if elem != "" {
+				caps.Elements[elem] = true
+			}
+		}
+	}
+	// Prefer Kindle's native mixersink (routes to audiomgrd -> Bluetooth A2DP)
+	for _, sink := range []string{"mixersink", "alsasink", "pulsesink", "autoaudiosink"} {
+		if caps.Elements[sink] {
+			caps.Sink = sink
+			break
+		}
+	}
+	log.Printf("[AUDIO] GStreamer 1.0 inspected: %d elements, chosen sink=%q (playbin=%v, decodebin=%v, qtdemux=%v, aacparse=%v, mpegaudioparse=%v)",
+		len(caps.Elements), caps.Sink, caps.Elements["playbin"], caps.Elements["decodebin"],
+		caps.Elements["qtdemux"], caps.Elements["aacparse"], caps.Elements["mpegaudioparse"])
+	return caps
+}
+
+func buildGstPipelineArgs(localPath string, caps GstCapabilities) []string {
+	ext := strings.ToLower(filepath.Ext(localPath))
+	sink := caps.Sink
+	if sink == "" {
+		sink = "autoaudiosink"
+	}
+
+	// Build tail converter -> sink
+	var tail []string
+	if caps.Elements["audioconvert"] {
+		tail = append(tail, "!", "audioconvert")
+	}
+	if caps.Elements["audioresample"] {
+		tail = append(tail, "!", "audioresample")
+	}
+	tail = append(tail, "!", sink)
+
+	// 1. Explicit container/decoder pipelines if decodebin/playbin missing or stripped
+	if (ext == ".m4a" || ext == ".m4b" || ext == ".mp4" || ext == ".aac") && caps.Elements["qtdemux"] {
+		aacDec := ""
+		for _, cand := range []string{"avdec_aac", "faad", "fdkaacdec", "voaacdec"} {
+			if caps.Elements[cand] {
+				aacDec = cand
+				break
+			}
+		}
+		if aacDec != "" {
+			args := []string{"filesrc", "location=" + localPath, "!", "qtdemux"}
+			if caps.Elements["aacparse"] {
+				args = append(args, "!", "aacparse")
+			}
+			args = append(args, "!", aacDec)
+			return append(args, tail...)
+		}
+	}
+
+	if ext == ".mp3" {
+		mp3Dec := ""
+		for _, cand := range []string{"mpg123audiodec", "avdec_mp3", "mad", "flump3dec"} {
+			if caps.Elements[cand] {
+				mp3Dec = cand
+				break
+			}
+		}
+		if mp3Dec != "" {
+			args := []string{"filesrc", "location=" + localPath}
+			if caps.Elements["mpegaudioparse"] {
+				args = append(args, "!", "mpegaudioparse")
+			}
+			args = append(args, "!", mp3Dec)
+			return append(args, tail...)
+		}
+	}
+
+	if ext == ".wav" && caps.Elements["wavparse"] {
+		args := []string{"filesrc", "location=" + localPath, "!", "wavparse"}
+		return append(args, tail...)
+	}
+
+	// 2. Generic decodebin -> sink
+	if caps.Elements["decodebin"] {
+		args := []string{"filesrc", "location=" + localPath, "!", "decodebin"}
+		return append(args, tail...)
+	}
+
+	// 3. playbin with explicit audio-sink (mixersink / alsasink)
+	if caps.Elements["playbin"] {
+		return []string{"playbin", "uri=file://" + localPath, "audio-sink=" + sink}
+	}
+
+	// 4. Last-resort fallback
+	return []string{"filesrc", "location=" + localPath, "!", "decodebin", "!", sink}
+}
+
 type NativeAudioProbeResult struct {
 	OK          bool     `json:"ok"`
 	BackendUsed string   `json:"backendUsed"`
@@ -65,12 +182,12 @@ type NativeAudioProbeResult struct {
 	DurationMs  int64    `json:"durationMs"`
 }
 
-func runNativeAudioTest(tmpDir string) NativeAudioProbeResult {
+func runNativeAudioTest(tmpDir string, caps GstCapabilities) NativeAudioProbeResult {
 	start := time.Now()
 	res := NativeAudioProbeResult{Tried: []string{}}
 
 	if runtime.GOOS == "windows" {
-		res.Error = "Native Kindle GStreamer/ALSA test only runs on Kindle Linux (use HTML5 <audio> on Windows)."
+		res.Error = "Native Kindle GStreamer/ALSA test only runs on Kindle Linux."
 		res.DurationMs = time.Since(start).Milliseconds()
 		return res
 	}
@@ -83,6 +200,11 @@ func runNativeAudioTest(tmpDir string) NativeAudioProbeResult {
 		return res
 	}
 
+	sink := caps.Sink
+	if sink == "" {
+		sink = "mixersink"
+	}
+
 	type candidate struct {
 		name string
 		bin  string
@@ -90,9 +212,14 @@ func runNativeAudioTest(tmpDir string) NativeAudioProbeResult {
 	}
 	candidates := []candidate{
 		{
-			name: "gst-launch-1.0",
+			name: "gst-audiotestsrc-" + sink,
 			bin:  "gst-launch-1.0",
-			args: []string{"playbin", "uri=file://" + wavPath},
+			args: []string{"audiotestsrc", "num-buffers=40", "!", "audioconvert", "!", "audioresample", "!", sink},
+		},
+		{
+			name: "gst-wav-" + sink,
+			bin:  "gst-launch-1.0",
+			args: buildGstPipelineArgs(wavPath, caps),
 		},
 		{
 			name: "aplay",
@@ -108,7 +235,7 @@ func runNativeAudioTest(tmpDir string) NativeAudioProbeResult {
 			res.Tried = append(res.Tried, c.name+": not found")
 			continue
 		}
-		res.Tried = append(res.Tried, c.name+": "+path)
+		res.Tried = append(res.Tried, c.name+": "+path+" "+strings.Join(c.args, " "))
 		cmd := exec.Command(path, c.args...)
 		out, runErr := cmd.CombinedOutput()
 		trimmed := strings.TrimSpace(string(out))
@@ -124,18 +251,14 @@ func runNativeAudioTest(tmpDir string) NativeAudioProbeResult {
 	}
 
 	res.Output = strings.Join(outputs, "\n")
-	if res.Output == "" {
-		res.Error = "No native audio player binary (gst-launch-1.0 / aplay) found in PATH."
-	} else {
-		res.Error = "Native audio playback failed (connect Bluetooth headphones in Kindle Settings first)."
-	}
+	res.Error = "Native audio playback failed on all pipelines (see output)."
 	res.DurationMs = time.Since(start).Milliseconds()
 	return res
 }
 
-// NativeAudioController runs a single GStreamer 1.0 background playback process on Kindle Linux.
 type NativeAudioController struct {
 	mu       sync.Mutex
+	caps     GstCapabilities
 	cmd      *exec.Cmd
 	playing  bool
 	source   string
@@ -144,6 +267,12 @@ type NativeAudioController struct {
 	started  time.Time
 	lastErr  string
 	finished bool
+}
+
+func NewNativeAudioController() *NativeAudioController {
+	return &NativeAudioController{
+		caps: inspectGstCapabilities(),
+	}
 }
 
 func (n *NativeAudioController) Stop() {
@@ -166,7 +295,16 @@ func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string) erro
 	n.Stop()
 
 	n.mu.Lock()
-	cmd := exec.Command(gstBin, "playbin", "uri=file://"+localPath)
+	if !n.caps.Inspected {
+		n.caps = inspectGstCapabilities()
+	}
+	args := buildGstPipelineArgs(localPath, n.caps)
+	log.Printf("[AUDIO] Executing: %s %s", gstBin, strings.Join(args, " "))
+
+	var outBuf bytes.Buffer
+	cmd := exec.Command(gstBin, args...)
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &outBuf
 	if err := cmd.Start(); err != nil {
 		n.lastErr = err.Error()
 		n.mu.Unlock()
@@ -182,8 +320,12 @@ func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string) erro
 	n.started = time.Now()
 	n.mu.Unlock()
 
-	go func(c *exec.Cmd) {
+	go func(c *exec.Cmd, buf *bytes.Buffer) {
 		waitErr := c.Wait()
+		output := strings.TrimSpace(buf.String())
+		if output != "" {
+			log.Printf("[AUDIO] gst-launch output: %s", output)
+		}
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		if n.cmd == c {
@@ -191,10 +333,25 @@ func (n *NativeAudioController) PlayFile(localPath, bookID, trackID string) erro
 			n.playing = false
 			n.finished = true
 			if waitErr != nil {
-				n.lastErr = waitErr.Error()
+				detail := waitErr.Error()
+				if output != "" {
+					// Surface the most informative line to the Kindle UI
+					lines := strings.Split(output, "\n")
+					for _, ln := range lines {
+						low := strings.ToLower(ln)
+						if strings.Contains(low, "error") || strings.Contains(low, "no element") || strings.Contains(low, "could not") {
+							detail = strings.TrimSpace(ln)
+							break
+						}
+					}
+					if len(detail) > 120 {
+						detail = detail[:120] + "..."
+					}
+				}
+				n.lastErr = detail
 			}
 		}
-	}(cmd)
+	}(cmd, &outBuf)
 
 	return nil
 }
@@ -212,6 +369,7 @@ func (n *NativeAudioController) Status() map[string]any {
 		"bookId":   n.bookID,
 		"trackId":  n.trackID,
 		"elapsed":  elapsed,
+		"sink":     n.caps.Sink,
 		"error":    n.lastErr,
 	}
 }
@@ -228,7 +386,7 @@ func (s *Server) handleProbeAudioNative(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
 		return
 	}
-	res := runNativeAudioTest(s.tmpDir)
+	res := runNativeAudioTest(s.tmpDir, s.audio.caps)
 	writeJSON(w, http.StatusOK, res)
 }
 

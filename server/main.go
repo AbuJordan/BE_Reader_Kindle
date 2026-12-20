@@ -74,7 +74,7 @@ func main() {
 		initialMode: initMode,
 		startedAt:   time.Now(),
 		library:     NewBookLibrary(*booksDir, *tmpDir),
-		audio:       &NativeAudioController{},
+		audio:       NewNativeAudioController(),
 	}
 
 	_, _ = srv.library.Scan()
@@ -128,6 +128,10 @@ func (s *Server) handleSystemStop(w http.ResponseWriter, r *http.Request) {
 	s.audio.Stop()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopping": true})
 	go func() {
+		// Return cleanly to Kindle Home Screen if running on Kindle OS
+		if lipcBin, err := exec.LookPath("lipc-set-prop"); err == nil {
+			_ = exec.Command(lipcBin, "com.lab126.appmgrd", "start", "app://com.lab126.booklet.home").Run()
+		}
 		time.Sleep(250 * time.Millisecond)
 		os.Exit(0)
 	}()
