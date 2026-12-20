@@ -58,5 +58,6 @@ export function getDefaultReaderSettings() {
     interlinear: false,
     rtlOverride: 'auto', // 'auto' | 'rtl' | 'ltr'
     fullRefreshEvery: 8, // 0 = off, else trigger quick inverse flash every N turns to clear E-Ink ghosting
+    openRouterApiKey: '',
   };
 }

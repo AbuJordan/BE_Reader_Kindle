@@ -19,12 +19,23 @@ export function formatCreditUsd(amount) {
 export default function AccountModal(props) {
   var isOpen = Boolean(props.isOpen);
   var authStatus = props.authStatus || null;
+  var settings = props.settings || {};
+  var onUpdateSetting = props.onUpdateSetting;
   var onAuthChanged = props.onAuthChanged;
   var onClose = props.onClose;
+  var initialMode = props.initialMode || 'qr';
 
-  var _mode = useState('qr'); // 'qr' | 'email'
+  var _mode = useState(initialMode); // 'qr' | 'email' | 'byok'
   var mode = _mode[0];
   var setMode = _mode[1];
+
+  var _byokDraft = useState('');
+  var byokDraft = _byokDraft[0];
+  var setByokDraft = _byokDraft[1];
+
+  var _byokMsg = useState('');
+  var byokMsg = _byokMsg[0];
+  var setByokMsg = _byokMsg[1];
 
   var _pairing = useState(null); // { user_code, verify_url, qr_url, interval }
   var pairing = _pairing[0];
@@ -118,6 +129,14 @@ export default function AccountModal(props) {
   }
 
   useEffect(function () {
+    if (isOpen) {
+      setMode(initialMode || 'qr');
+      setByokDraft('');
+      setByokMsg('');
+    }
+  }, [isOpen, initialMode]);
+
+  useEffect(function () {
     if (!isOpen) {
       clearPollTimer();
       setShowTopUpQr(false);
@@ -138,6 +157,8 @@ export default function AccountModal(props) {
         });
     } else if (mode === 'qr') {
       beginQrPairing();
+    } else {
+      clearPollTimer();
     }
     return function () {
       clearPollTimer();
@@ -145,6 +166,43 @@ export default function AccountModal(props) {
   }, [isOpen, isAuthenticated, mode]);
 
   if (!isOpen) return null;
+
+  var savedByokKey = String(settings.openRouterApiKey || '').trim();
+  var byokMaskedLabel = savedByokKey
+    ? (savedByokKey.length <= 10 ? 'Saved' : savedByokKey.slice(0, 6) + '...' + savedByokKey.slice(savedByokKey.length - 4))
+    : ((authStatus && authStatus.byokMasked) || '');
+
+  function handleSaveByokKey(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var trimmed = String(byokDraft || '').trim();
+    if (!trimmed) {
+      setByokMsg('Paste an OpenRouter API key (sk-or-v1-...) first.');
+      return;
+    }
+    if (onUpdateSetting) onUpdateSetting('openRouterApiKey', trimmed);
+    setByokDraft('');
+    setByokMsg('Saved! AI features will now use your OpenRouter API key.');
+    setTimeout(function () {
+      fetchAuthStatus(false)
+        .then(function (fresh) {
+          if (onAuthChanged) onAuthChanged(fresh);
+        })
+        .catch(function () {});
+    }, 300);
+  }
+
+  function handleClearByokKey() {
+    if (onUpdateSetting) onUpdateSetting('openRouterApiKey', '');
+    setByokDraft('');
+    setByokMsg('Cleared custom OpenRouter key.');
+    setTimeout(function () {
+      fetchAuthStatus(false)
+        .then(function (fresh) {
+          if (onAuthChanged) onAuthChanged(fresh);
+        })
+        .catch(function () {});
+    }, 300);
+  }
 
   function handleEmailLogin(e) {
     if (e && e.preventDefault) e.preventDefault();
@@ -310,17 +368,26 @@ export default function AccountModal(props) {
                 <button
                   type="button"
                   className={'eink-btn' + (mode === 'qr' ? ' active' : '')}
-                  style={{ marginRight: '8px' }}
+                  style={{ marginRight: '8px', marginBottom: '6px' }}
                   onClick={function () { setMode('qr'); setError(''); }}
                 >
-                  Scan QR (Google / Phone)
+                  Scan QR (Google)
                 </button>
                 <button
                   type="button"
                   className={'eink-btn' + (mode === 'email' ? ' active' : '')}
+                  style={{ marginRight: '8px', marginBottom: '6px' }}
                   onClick={function () { clearPollTimer(); setMode('email'); setError(''); }}
                 >
-                  Email &amp; Password
+                  Email
+                </button>
+                <button
+                  type="button"
+                  className={'eink-btn' + (mode === 'byok' ? ' active' : '')}
+                  style={{ marginBottom: '6px' }}
+                  onClick={function () { clearPollTimer(); setMode('byok'); setError(''); }}
+                >
+                  OpenRouter Key
                 </button>
               </div>
 
@@ -365,6 +432,40 @@ export default function AccountModal(props) {
                     </button>
                   </div>
                 </div>
+              ) : mode === 'byok' ? (
+                <form onSubmit={handleSaveByokKey}>
+                  <div className="card" style={{ marginBottom: '12px' }}>
+                    <div className="card-title">Bring Your Own OpenRouter API Key</div>
+                    <div style={{ fontSize: '0.88em', marginBottom: '10px' }}>
+                      {byokMaskedLabel
+                        ? 'Saved key: ' + byokMaskedLabel
+                        : 'Optional: paste your own OpenRouter key (sk-or-v1-...) to power AI Word Analysis, Forms, and Follow-up Q&A directly without signing in.'}
+                    </div>
+                    <input
+                      type="text"
+                      className="be-eink-input"
+                      value={byokDraft}
+                      onInput={function (e) { setByokDraft(e.target.value); setByokMsg(''); }}
+                      onChange={function (e) { setByokDraft(e.target.value); setByokMsg(''); }}
+                      placeholder="sk-or-v1-..."
+                    />
+                    <div style={{ marginTop: '10px' }}>
+                      <button type="submit" className="eink-btn primary" style={{ marginRight: '8px' }}>
+                        Save Key
+                      </button>
+                      {savedByokKey && (
+                        <button type="button" className="eink-btn" onClick={handleClearByokKey}>
+                          Clear Key
+                        </button>
+                      )}
+                    </div>
+                    {byokMsg && (
+                      <div style={{ marginTop: '10px', fontWeight: 'bold', fontSize: '0.9em' }}>
+                        {byokMsg}
+                      </div>
+                    )}
+                  </div>
+                </form>
               ) : (
                 <form onSubmit={handleEmailLogin}>
                   <div style={{ marginBottom: '10px' }}>

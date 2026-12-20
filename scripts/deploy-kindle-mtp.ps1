@@ -1,5 +1,6 @@
 param(
-  [string]$ZipPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "release\be-reader-kindle-kual.zip")
+  [string]$ZipPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "release\be-reader-kindle-kual.zip"),
+  [switch]$RemoveEnv
 )
 
 $ErrorActionPreference = "Stop"
@@ -82,6 +83,12 @@ if (-not $extFolder) {
       if (Test-Path $srcPath) {
         $beFolder.GetFolder.CopyHere($srcPath, $COPY_FLAGS)
         Start-Sleep -Milliseconds 500
+      }
+    }
+    if ($RemoveEnv) {
+      $dataFolder = $beFolder.GetFolder.Items() | Where-Object { $_.Name -eq "data" } | Select-Object -First 1
+      if ($dataFolder) {
+        Remove-MtpItemSilent -FolderObj $dataFolder.GetFolder -MatchBaseName ".env"
       }
     }
   }

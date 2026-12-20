@@ -1087,6 +1087,7 @@ export default function Reader(props) {
         card={card}
         aiLiteral={aiLiteral}
         isStarred={isCurrentWordStarred()}
+        onOpenAccount={props.onOpenAccount}
         onClose={function () {
           setCard(null);
           setAiLiteral(null);

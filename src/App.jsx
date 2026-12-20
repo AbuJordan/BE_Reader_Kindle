@@ -85,6 +85,15 @@ export default function App() {
   var accountOpen = _accountOpen[0];
   var setAccountOpen = _accountOpen[1];
 
+  var _accountMode = useState('qr');
+  var accountMode = _accountMode[0];
+  var setAccountMode = _accountMode[1];
+
+  function openAccountModal(preferredMode) {
+    setAccountMode(preferredMode || 'qr');
+    setAccountOpen(true);
+  }
+
   function loadLibrary() {
     setLoading(true);
     setError('');
@@ -164,7 +173,15 @@ export default function App() {
       var next = {};
       for (var k in prev) next[k] = prev[k];
       next[key] = val;
-      saveState('settings', next).catch(function () {});
+      saveState('settings', next)
+        .then(function () {
+          if (key === 'openRouterApiKey') {
+            fetchAuthStatus(false)
+              .then(function (st) { if (st) setAuthStatus(st); })
+              .catch(function () {});
+          }
+        })
+        .catch(function () {});
       return next;
     });
   }
@@ -215,7 +232,7 @@ export default function App() {
           book={activeBook}
           settings={settings}
           authStatus={authStatus}
-          onOpenAccount={function () { setAccountOpen(true); }}
+          onOpenAccount={openAccountModal}
           onUpdateSetting={handleUpdateSetting}
           wordHistory={wordHistory}
           onSaveWordItem={handleToggleSaveWord}
@@ -230,7 +247,10 @@ export default function App() {
         />
         <AccountModal
           isOpen={accountOpen}
+          initialMode={accountMode}
           authStatus={authStatus}
+          settings={settings}
+          onUpdateSetting={handleUpdateSetting}
           onAuthChanged={function (next) { setAuthStatus(next); }}
           onClose={function () { setAccountOpen(false); }}
         />
@@ -262,7 +282,7 @@ export default function App() {
           <button
             type="button"
             className={'eink-btn' + (authStatus && authStatus.authenticated ? ' primary' : '')}
-            onClick={function () { setAccountOpen(true); }}
+            onClick={function () { openAccountModal('qr'); }}
           >
             {accountBtnLabel}
           </button>
@@ -305,7 +325,10 @@ export default function App() {
 
       <AccountModal
         isOpen={accountOpen}
+        initialMode={accountMode}
         authStatus={authStatus}
+        settings={settings}
+        onUpdateSetting={handleUpdateSetting}
         onAuthChanged={function (next) { setAuthStatus(next); }}
         onClose={function () { setAccountOpen(false); }}
       />

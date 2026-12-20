@@ -58,11 +58,38 @@ export default function FloatingTranslationCard(props) {
 
         {aiLiteral && (aiLiteral.loading || aiLiteral.text || aiLiteral.error) && (
           <div className="be-popup-dict">
-            <div className="be-popup-dict-title">AI Literal Translation (OpenRouter)</div>
+            <div className="be-popup-dict-title">AI Literal Translation</div>
             {aiLiteral.loading ? (
               <div>Translating...</div>
             ) : aiLiteral.error ? (
-              <div>{aiLiteral.error}</div>
+              <div>
+                <div>
+                  {String(aiLiteral.error).indexOf('AUTH_REQUIRED') !== -1
+                    ? 'Sign in to use your Bilingual Edition AI credits, or paste your own OpenRouter API key.'
+                    : String(aiLiteral.error).indexOf('AI_CREDIT_EXHAUSTED') !== -1
+                      ? 'Your AI Credit balance is $0.00. Top up on your phone or add your own OpenRouter API key.'
+                      : aiLiteral.error}
+                </div>
+                {props.onOpenAccount && (String(aiLiteral.error).indexOf('AUTH_REQUIRED') !== -1 || String(aiLiteral.error).indexOf('AI_CREDIT_EXHAUSTED') !== -1) && (
+                  <div style={{ marginTop: '8px' }}>
+                    <button
+                      type="button"
+                      className="eink-btn-sm primary"
+                      style={{ marginRight: '8px' }}
+                      onClick={function () { props.onOpenAccount('qr'); }}
+                    >
+                      Sign In (Phone QR)
+                    </button>
+                    <button
+                      type="button"
+                      className="eink-btn-sm"
+                      onClick={function () { props.onOpenAccount('byok'); }}
+                    >
+                      Paste API Key
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <div>{aiLiteral.text}</div>
             )}

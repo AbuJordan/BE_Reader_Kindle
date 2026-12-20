@@ -1,11 +1,51 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { FONT_CHOICES } from '../reader/constants';
 import { formatCreditUsd } from './AccountModal';
 
+function maskKeyLocal(k) {
+  var s = String(k || '').trim();
+  if (!s) return '';
+  if (s.length <= 10) return 'Saved';
+  return s.slice(0, 6) + '...' + s.slice(s.length - 4);
+}
+
 export default function ReaderSettingsModal(props) {
-  if (!props.isOpen) return null;
-  var s = props.settings;
+  var s = props.settings || {};
   var update = props.onUpdateSetting;
+  var _keyDraft = useState('');
+  var keyDraft = _keyDraft[0];
+  var setKeyDraft = _keyDraft[1];
+  var _keyMsg = useState('');
+  var keyMsg = _keyMsg[0];
+  var setKeyMsg = _keyMsg[1];
+
+  useEffect(function () {
+    if (props.isOpen) {
+      setKeyDraft('');
+      setKeyMsg('');
+    }
+  }, [props.isOpen]);
+
+  if (!props.isOpen) return null;
+
+  var savedKey = String(s.openRouterApiKey || '').trim();
+
+  function handleSaveKey() {
+    var trimmed = String(keyDraft || '').trim();
+    if (!trimmed) {
+      setKeyMsg('Paste an OpenRouter API key (sk-or-v1-...) first.');
+      return;
+    }
+    update('openRouterApiKey', trimmed);
+    setKeyDraft('');
+    setKeyMsg('Saved! AI requests will now use your OpenRouter API key.');
+  }
+
+  function handleClearKey() {
+    update('openRouterApiKey', '');
+    setKeyDraft('');
+    setKeyMsg('Cleared custom OpenRouter key.');
+  }
 
   function stepNum(key, delta, minVal, maxVal, precision) {
     var next = Math.max(minVal, Math.min(maxVal, (Number(s[key]) || minVal) + delta));
@@ -50,6 +90,50 @@ export default function ReaderSettingsModal(props) {
               </button>
             </div>
           )}
+
+          {/* Optional BYOK OpenRouter API Key */}
+          <div className="be-setting-block">
+            <div className="be-setting-label">
+              OpenRouter API Key (Optional BYOK)
+            </div>
+            <div style={{ marginBottom: '8px', fontSize: '0.88em' }}>
+              {savedKey
+                ? 'Active custom key: ' + maskKeyLocal(savedKey) + ' (overrides account credits)'
+                : 'Optional: paste your own OpenRouter key to use AI directly at 0% markup instead of account credits.'}
+            </div>
+            <input
+              type="text"
+              className="be-eink-input"
+              placeholder="sk-or-v1-..."
+              value={keyDraft}
+              onInput={function (e) { setKeyDraft(e.target.value); setKeyMsg(''); }}
+              onChange={function (e) { setKeyDraft(e.target.value); setKeyMsg(''); }}
+            />
+            <div style={{ marginTop: '8px' }}>
+              <button
+                type="button"
+                className="eink-btn primary"
+                style={{ marginRight: '8px' }}
+                onClick={handleSaveKey}
+              >
+                Save Key
+              </button>
+              {savedKey && (
+                <button
+                  type="button"
+                  className="eink-btn"
+                  onClick={handleClearKey}
+                >
+                  Clear Key
+                </button>
+              )}
+            </div>
+            {keyMsg && (
+              <div style={{ marginTop: '8px', fontWeight: 'bold', fontSize: '0.88em' }}>
+                {keyMsg}
+              </div>
+            )}
+          </div>
 
           {/* Font Size Arrow Stepper */}
           <div className="be-setting-block">

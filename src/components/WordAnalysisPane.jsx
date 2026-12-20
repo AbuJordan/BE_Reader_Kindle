@@ -194,6 +194,47 @@ export default function WordAnalysisPane(props) {
     { id: 'concordance', label: 'Concordance' },
   ];
 
+  function renderAiErrorBlock(errMsg) {
+    var msg = String(errMsg || '');
+    var isAuth = msg.indexOf('AUTH_REQUIRED') !== -1;
+    var isExhausted = msg.indexOf('AI_CREDIT_EXHAUSTED') !== -1;
+    if (!isAuth && !isExhausted) {
+      return <div className="code-block">{msg}</div>;
+    }
+    return (
+      <div>
+        <div style={{ fontWeight: 'bold', marginBottom: '6px' }}>
+          {isExhausted ? 'AI Credit Balance Exhausted ($0.00)' : 'Sign In Required for AI Analysis'}
+        </div>
+        <div style={{ marginBottom: '10px', lineHeight: 1.45 }}>
+          {isExhausted
+            ? 'Top up your Bilingual Edition AI credits on your phone, or paste your own OpenRouter API key.'
+            : 'Sign in with your phone (QR code) to use your Bilingual Edition AI credits, or paste your own OpenRouter API key in Settings.'}
+        </div>
+        {props.onOpenAccount && (
+          <div>
+            <button
+              type="button"
+              className="eink-btn primary"
+              style={{ marginRight: '8px', marginBottom: '6px' }}
+              onClick={function () { props.onOpenAccount('qr'); }}
+            >
+              {isExhausted ? 'Account / Top-Up QR' : 'Sign In via Phone QR'}
+            </button>
+            <button
+              type="button"
+              className="eink-btn"
+              style={{ marginBottom: '6px' }}
+              onClick={function () { props.onOpenAccount('byok'); }}
+            >
+              Paste OpenRouter Key
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="be-modal-overlay" onClick={props.onClose}>
       <div
@@ -244,16 +285,7 @@ export default function WordAnalysisPane(props) {
                 {ai.loading ? (
                   <div>Analyzing word in context...</div>
                 ) : ai.error ? (
-                  <div>
-                    <div className="code-block">{ai.error}</div>
-                    {props.onOpenAccount && (ai.error.indexOf('AUTH_REQUIRED') !== -1 || ai.error.indexOf('AI_CREDIT_EXHAUSTED') !== -1) && (
-                      <div style={{ marginTop: '10px' }}>
-                        <button type="button" className="eink-btn primary" onClick={props.onOpenAccount}>
-                          Sign In / Account (Phone QR)
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  renderAiErrorBlock(ai.error)
                 ) : (
                   <div style={{ whiteSpace: 'pre-wrap' }}>{ai.text}</div>
                 )}
@@ -267,7 +299,7 @@ export default function WordAnalysisPane(props) {
                     {turn.loading ? (
                       <div>Thinking...</div>
                     ) : turn.error ? (
-                      <div className="code-block">{turn.error}</div>
+                      renderAiErrorBlock(turn.error)
                     ) : (
                       <div className="be-followup-a" style={{ whiteSpace: 'pre-wrap' }}>{turn.answer}</div>
                     )}
@@ -392,7 +424,7 @@ export default function WordAnalysisPane(props) {
               {forms.loading ? (
                 <div>Loading grammatical forms &amp; conjugations...</div>
               ) : forms.error ? (
-                <div className="code-block">{forms.error}</div>
+                renderAiErrorBlock(forms.error)
               ) : (
                 <div style={{ whiteSpace: 'pre-wrap' }}>{forms.text}</div>
               )}

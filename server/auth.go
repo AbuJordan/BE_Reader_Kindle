@@ -376,7 +376,9 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	aiSource := "none"
-	if sess != nil {
+	if cfg.FromUserSetting && cfg.APIKey != "" {
+		aiSource = "byok"
+	} else if sess != nil {
 		aiSource = "account"
 	} else if cfg.APIKey != "" {
 		aiSource = "byok"
@@ -393,6 +395,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"aiCredit":       credit,
 		"creditError":    creditErr,
 		"byokConfigured": cfg.APIKey != "",
+		"byokMasked":     maskAPIKey(cfg.APIKey),
 		"aiSource":       aiSource,
 		"hasAiAccess":    aiSource != "none",
 	})
